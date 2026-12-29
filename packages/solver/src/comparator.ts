@@ -1,4 +1,4 @@
-// 比较不同算法效果，使用颜色更少，运行更快的结果优先
+// Compare conflicts first, then palette size and runtime.
 
 import { greedy } from './algorithms/greedy.js';
 import { dsatur } from './algorithms/dsatur.js';
@@ -25,6 +25,7 @@ export function compareAll(
 	}
 
 	results.sort((a, b) => {
+		if (a.conflicts.length !== b.conflicts.length) return a.conflicts.length - b.conflicts.length;
 		if (a.colorCount !== b.colorCount) return a.colorCount - b.colorCount;
 		return a.timeMs - b.timeMs;
 	});

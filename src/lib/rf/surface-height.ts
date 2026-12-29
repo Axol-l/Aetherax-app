@@ -158,7 +158,7 @@ export function surfaceCorners(surface: SurfaceRect): Array<{ x: number; y: numb
 /** 矩形过小、无实际意义时返回 true；阈值默认 3。 */
 export function isDegenerateSurface(surface: SurfaceRect, minSize = 3): boolean {
 	const { width, height } = surfaceBox(surface);
-	return width < minSize && height < minSize;
+	return width < minSize || height < minSize;
 }
 
 /** 甲板的默认厚度，单位米。 */
@@ -172,12 +172,13 @@ export const STEP_DEPTH_M = 0.3;
 
 /** 该面甲板的厚度，单位米。 */
 export function surfaceThickness(surface: SurfaceRect): number {
-	return Math.max(0, surface.thicknessM ?? DEFAULT_SURFACE_THICKNESS_M);
+	const thickness = surface.thicknessM ?? DEFAULT_SURFACE_THICKNESS_M;
+	return Number.isFinite(thickness) ? Math.max(0, thickness) : DEFAULT_SURFACE_THICKNESS_M;
 }
 
 /** 穿越该面甲板的损耗，dB。 */
 export function surfaceAttenuationDb(surface: SurfaceRect): number {
-	if (surface.attenuationDb !== undefined) return Math.max(0, surface.attenuationDb);
+	if (surface.attenuationDb !== undefined && Number.isFinite(surface.attenuationDb)) return Math.max(0, surface.attenuationDb);
 	return surfaceMaterial(surface.material)?.attenuationDb ?? DEFAULT_SURFACE_ATTENUATION_DB;
 }
 

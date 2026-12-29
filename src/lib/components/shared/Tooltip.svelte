@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { onDestroy, type Snippet } from 'svelte';
 
 	let {
 		text,
@@ -16,7 +16,8 @@
 
 	let visible = $state(false);
 	let timeout: ReturnType<typeof setTimeout> | null = null;
-	let tooltipEl: HTMLDivElement;
+	let tooltipEl = $state<HTMLDivElement>();
+	let frame: number | null = null;
 	let wrapperEl: HTMLDivElement;
 
 	const displayText = $derived.by(() => {
@@ -26,10 +27,23 @@
 		return match ? match[0].trim() : text;
 	});
 
+	function cancelPending() {
+		if (timeout !== null) clearTimeout(timeout);
+		if (frame !== null) cancelAnimationFrame(frame);
+		timeout = frame = null;
+	}
+
+	onDestroy(cancelPending);
+
 	function show() {
+		cancelPending();
 		timeout = setTimeout(() => {
+			timeout = null;
 			visible = true;
-			requestAnimationFrame(clampToViewport);
+			frame = requestAnimationFrame(() => {
+				frame = null;
+				clampToViewport();
+			});
 		}, 400);
 	}
 
@@ -65,10 +79,7 @@
 	}
 
 	function hide() {
-		if (timeout) {
-			clearTimeout(timeout);
-			timeout = null;
-		}
+		cancelPending();
 		visible = false;
 	}
 </script>

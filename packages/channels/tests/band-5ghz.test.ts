@@ -21,6 +21,10 @@ describe('5 GHz band', () => {
 		expect(DFS_CHANNELS_5GHZ).toEqual(expected);
 	});
 
+	it.each([132, 136, 140, 144])('limits channel %i to 80 MHz', (number) => {
+		expect(CHANNELS_5GHZ.find((ch) => ch.number === number)?.maxWidth).toBe(80);
+	});
+
 	it('channel 165 maxWidth is 20', () => {
 		const ch165 = CHANNELS_5GHZ.find((c) => c.number === 165);
 		expect(ch165?.maxWidth).toBe(20);

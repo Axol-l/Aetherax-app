@@ -30,32 +30,6 @@ interface Run {
 	material: WallMaterialId;
 }
 
-/** 取这段里出现最多的材质；0（没画）换成默认材质。 */
-function modeMaterial(
-	material: Uint8Array | null,
-	base: number,
-	stride: number,
-	from: number,
-	to: number,
-	defaultMaterial: WallMaterialId
-): WallMaterialId {
-	if (!material) return defaultMaterial;
-	const counts = new Map<number, number>();
-	for (let i = from; i <= to; i++) {
-		const id = material[base + i * stride] || defaultMaterial;
-		counts.set(id, (counts.get(id) ?? 0) + 1);
-	}
-	let best = defaultMaterial as number;
-	let bestCount = -1;
-	for (const [id, count] of counts) {
-		if (count > bestCount) {
-			best = id;
-			bestCount = count;
-		}
-	}
-	return best as WallMaterialId;
-}
-
 /** 沿一个轴扫出所有够长的墙体连续段。 */
 function runsAlong(
 	wall: Uint8Array,
@@ -71,33 +45,25 @@ function runsAlong(
 	const span = horizontal ? width : height;
 	for (let line = 0; line < lines; line++) {
 		let start = -1;
+		let current = defaultMaterial;
 		for (let i = 0; i <= span; i++) {
-			const inside = i < span && wall[horizontal ? line * width + i : i * width + line];
-			if (inside && start < 0) start = i;
-			if (!inside && start >= 0) {
-				const end = i - 1;
-				if (end - start + 1 >= minLength) {
-					const base = horizontal ? line * width : line;
-					runs.push({
-						line,
-						from: start,
-						to: end,
-						material: modeMaterial(material, base, horizontal ? 1 : width, start, end, defaultMaterial)
-					});
-				}
+			const index = horizontal ? line * width + i : i * width + line;
+			const inside = i < span && wall[index];
+			const id = (material?.[index] ?? defaultMaterial) as WallMaterialId;
+			if (start >= 0 && (!inside || id !== current)) {
+				if (i - start >= minLength) runs.push({ line, from: start, to: i - 1, material: current });
 				start = -1;
+			}
+			if (inside && start < 0) {
+				start = i;
+				current = id;
 			}
 		}
 	}
 	return runs;
 }
 
-/**
- * 把属于同一道墙的连续段合并起来。
- *
- * 相邻行、跨度明显重叠的两段算同一道墙。合并后取更长的跨度和最多的材质，所以用两种材质刷的
- * 一条带会变成一根按多数材质着色的线段——输出里看得见，手动改一下就能纠正。
- */
+/** 只合并同材质的相邻段。 */
 function mergeRuns(runs: Run[], mergeGap: number): Run[] {
 	const sorted = [...runs].sort((a, b) => a.line - b.line || a.from - b.from);
 	const merged: Run[] = [];
@@ -183,7 +149,7 @@ export function pruneWalls(
 		const horizontal = candidate.ay === candidate.by;
 		const host = merged.find((other) => {
 			const otherHorizontal = other.ay === other.by;
-			if (otherHorizontal !== horizontal) return false;
+			if (other.material !== candidate.material || otherHorizontal !== horizontal) return false;
 			const sameLine = horizontal
 				? Math.abs(other.ay - candidate.ay) <= 3
 				: Math.abs(other.ax - candidate.ax) <= 3;

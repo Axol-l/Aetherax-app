@@ -25,36 +25,56 @@ export function getAvailableChannels(
 			return CHANNELS_2_4GHZ.filter((ch) => ch.number <= maxChannel);
 		}
 		case '5ghz': {
-			if (includeDfs) {
-				return [...CHANNELS_5GHZ];
-			}
-			return CHANNELS_5GHZ.filter((ch) => !ch.dfs);
+			const available = CHANNELS_5GHZ.filter(
+				(ch) => (includeDfs || !ch.dfs) && (domain !== 'etsi' || ch.number !== 144)
+			);
+			// Bonded groups containing the excluded primary are unavailable too.
+			if (domain !== 'etsi') return available;
+			return available.map((ch) => {
+				if (ch.number === 140) return { ...ch, maxWidth: 20 };
+				if (ch.number === 132 || ch.number === 136) return { ...ch, maxWidth: 40 };
+				return ch;
+			});
 		}
 		case '6ghz': {
-			return [...CHANNELS_6GHZ];
+			if (domain !== 'etsi') return [...CHANNELS_6GHZ];
+			return CHANNELS_6GHZ.filter((ch) => ch.number <= 93).map((ch) =>
+				ch.number >= 65 ? { ...ch, maxWidth: 160 } : ch
+			);
 		}
 	}
 }
 
 // 按实际信道分组中心判断是否重叠；40/80/160 MHz 不能再用主信道中心。
-function planningChannelsOverlap(a: Channel, b: Channel, width: ChannelWidth): boolean {
+function planningChannelsOverlap(
+	a: Channel,
+	b: Channel,
+	width: ChannelWidth,
+	domain: RegulatoryDomain = 'fcc'
+): boolean {
 	if (a.band !== b.band) return false;
 	// 2.4 GHz 20 MHz has the legacy “five channel numbers” rule; spectral
 	// ranges that merely touch still interfere in the real channel plan.
 	if (a.band === '2.4ghz' && width === 20) {
 		return channelsInterfere(a, b, width, width);
 	}
-	const ocA = channelOccupancy(a.band, a.number, width);
-	const ocB = channelOccupancy(b.band, b.number, width);
+	const ocA = channelOccupancy(a.band, a.number, width, domain);
+	const ocB = channelOccupancy(b.band, b.number, width, domain);
 	if (!ocA || !ocB) return channelsInterfere(a, b, width, width);
 	return ocA.lowMhz < ocB.highMhz && ocB.lowMhz < ocA.highMhz;
 }
 
 //  筛选互不重叠的频道
-export function nonOverlappingChannels(channels: Channel[], width: ChannelWidth): Channel[] {
+export function nonOverlappingChannels(
+	channels: Channel[],
+	width: ChannelWidth,
+	domain: RegulatoryDomain = 'fcc'
+): Channel[] {
 	const chosen: Channel[] = [];
 	for (const candidate of channels) {
-		if (chosen.every((c) => !planningChannelsOverlap(c, candidate, width))) chosen.push(candidate);
+		if (chosen.every((c) => !planningChannelsOverlap(c, candidate, width, domain))) {
+			chosen.push(candidate);
+		}
 	}
 	return chosen;
 }
@@ -69,7 +89,8 @@ export function planningChannels(
 	const available = getAvailableChannels(band, domain, options).filter(
 		(channel) => channel.maxWidth >= width
 	);
-	return nonOverlappingChannels(available, width);
+	if (band === '6ghz') available.sort((a, b) => Number(b.psc) - Number(a.psc));
+	return nonOverlappingChannels(available, width, domain);
 }
 
 // 优先返回无重叠频道，再补充其它可用频道
@@ -82,7 +103,7 @@ export function planningCandidates(
 	const available = getAvailableChannels(band, domain, options).filter(
 		(channel) => channel.maxWidth >= width
 	);
-	const palette = nonOverlappingChannels(available, width);
+	const palette = planningChannels(band, domain, width, options);
 	const inPalette = new Set(palette.map((ch) => ch.number));
 	return [...palette, ...available.filter((ch) => !inPalette.has(ch.number))];
 }

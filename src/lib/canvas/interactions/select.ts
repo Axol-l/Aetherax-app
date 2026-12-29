@@ -4,6 +4,7 @@ import { hitTest } from '../hit-test.js';
 
 import { canvasState, selectAp, selectAps, clearSelection } from '$state/canvas.svelte.js';
 import { apState } from '$state/ap-state.svelte.js';
+import { floorState } from '$state/floor-state.svelte.js';
 
 export class SelectHandler {
 	private engine: CanvasEngine;
@@ -16,10 +17,15 @@ export class SelectHandler {
 		this.selectionRectLayer = selectionRectLayer;
 	}
 
+	private visibleAps() {
+		const floorId = floorState.currentFloorId;
+		return apState.aps.filter((ap) => ap.floorId === floorId);
+	}
+
 	handlePointerDown(e: PointerEvent): boolean {
 		const rect = this.engine.canvas.getBoundingClientRect();
 		const screenPoint = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-		const hit = hitTest(screenPoint, this.engine.camera, apState.aps);
+		const hit = hitTest(screenPoint, this.engine.camera, this.visibleAps());
 
 		if (hit) {
 			selectAp(hit.id, e.shiftKey);
@@ -53,7 +59,7 @@ export class SelectHandler {
 			return;
 		}
 
-		const hit = hitTest(screenPoint, this.engine.camera, apState.aps);
+		const hit = hitTest(screenPoint, this.engine.camera, this.visibleAps());
 		const newHoveredId = hit ? hit.id : null;
 
 		if (newHoveredId !== canvasState.hoveredApId) {
@@ -70,11 +76,16 @@ export class SelectHandler {
 		const minY = Math.min(this.selectionRectLayer.startY, this.selectionRectLayer.endY);
 		const maxY = Math.max(this.selectionRectLayer.startY, this.selectionRectLayer.endY);
 
-		const selected = apState.aps
+		const selected = this.visibleAps()
 			.filter((ap) => ap.x >= minX && ap.x <= maxX && ap.y >= minY && ap.y <= maxY)
 			.map((ap) => ap.id);
 
 		selectAps(selected);
+		this.cancelSelection();
+	}
+
+	cancelSelection(): void {
+		if (!this.isBoxSelecting) return;
 		this.selectionRectLayer.active = false;
 		this.isBoxSelecting = false;
 		this.engine.markDirty();

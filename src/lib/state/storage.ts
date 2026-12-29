@@ -119,6 +119,7 @@ export const indexDbStore: KeyValueStore = {
 			await new Promise<void>((resolve, reject) => {
 				const tx = db.transaction(STORE_NAME, 'readwrite');
 				tx.objectStore(STORE_NAME).delete(key);
+				tx.onabort = () => reject(tx.error ?? new Error('remove aborted'));
 				tx.oncomplete = () => resolve();
 				tx.onerror = () => reject(tx.error);
 			});

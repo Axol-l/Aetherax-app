@@ -45,12 +45,20 @@ describe('validator', () => {
 		expect(result.conflicts).toHaveLength(3);
 	});
 
-	it('unassigned nodes do not produce conflicts', () => {
+	it('rejects self-loops during construction and validation', () => {
+		const g = createGraph();
+		expect(() => addEdge(g, 'a', 'a')).toThrow();
+		g.nodes.push('a');
+		g.edges.set('a', new Set(['a']));
+		expect(validate(g, new Map([['a', 1]])).valid).toBe(false);
+	});
+
+	it('unassigned nodes invalidate the coloring without a conflict', () => {
 		const g = createGraph();
 		addEdge(g, 'a', 'b');
 		const assignment = new Map([['a', 1]]);
 		const result = validate(g, assignment);
-		expect(result.valid).toBe(true);
+		expect(result.valid).toBe(false);
 		expect(result.conflicts).toEqual([]);
 	});
 });

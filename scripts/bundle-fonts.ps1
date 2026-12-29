@@ -51,7 +51,7 @@ foreach ($m in $blocks) {
         $name = $byHash[$hash]
         Remove-Item $tmp -Force
     } else {
-        $name = (($family + '-' + $style + '-' + $subset) -replace '\s+', '') + '.woff2'
+        $name = (($family + '-' + $style + '-' + $subset + '-' + $weight) -replace '\s+', '') + '.woff2'
         $target = Join-Path $outDir $name
         Move-Item $tmp $target -Force
         $byHash[$hash] = $name
@@ -63,9 +63,9 @@ foreach ($m in $blocks) {
     [void]$sheets.AppendLine("	font-style: $style;")
     [void]$sheets.AppendLine("	font-weight: $weight;")
     [void]$sheets.AppendLine('	font-display: swap;')
-    # No unicode-range: the files are already subset, and the ranges only matter when a
-    # page mixes scripts in one family.
-    [void]$sheets.AppendLine("	src: url('/fonts/$name') format('woff2');")
+    [void]$sheets.AppendLine("	src: url('./$name') format('woff2');")
+    $range = [regex]::Match($block, 'unicode-range:\s*([^;}]+)').Groups[1].Value.Trim()
+    if ($range) { [void]$sheets.AppendLine("	unicode-range: $range;") }
     [void]$sheets.AppendLine('}')
     $written++
 }

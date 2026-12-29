@@ -66,6 +66,36 @@ describe('backtracking solver', () => {
 		expect(result.conflicts).toEqual([]);
 	});
 
+	it('finds a conflict-free k-coloring even when greedy used k colors with conflicts', () => {
+		const g = createGraph();
+		for (const n of ['A', 'B', 'C', 'D']) addNode(g, n);
+		addEdge(g, 'A', 'C');
+		addEdge(g, 'C', 'D');
+		addEdge(g, 'D', 'B');
+		const result = backtracking(g, {
+			algorithm: 'backtracking',
+			availableColors: [1, 6]
+		});
+		expect(result.conflicts).toEqual([]);
+		expect(result.colorCount).toBe(2);
+	});
+
+	it('respects fixed assignments outside availableColors.slice(0, k)', () => {
+		const g = createGraph();
+		for (const n of ['X', 'Z', 'Y', 'A']) addNode(g, n);
+		addEdge(g, 'X', 'Y');
+		addEdge(g, 'Y', 'Z');
+		addEdge(g, 'Z', 'A');
+		const result = backtracking(g, {
+			algorithm: 'backtracking',
+			availableColors: [1, 6, 11],
+			fixedAssignments: new Map([['A', 11]])
+		});
+		expect(result.conflicts).toEqual([]);
+		expect(result.assignment.get('A')).toBe(11);
+		expect(result.colorCount).toBe(2);
+	});
+
 	it('respects timeout on larger graph', () => {
 		const g = createGraph();
 		for (let i = 0; i < 30; i++) addNode(g, `n${i}`);

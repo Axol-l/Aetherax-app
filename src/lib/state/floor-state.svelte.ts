@@ -6,9 +6,11 @@
 import type { FloorMaterialId } from '$canvas/floor-materials.js';
 import type { WallMaterialId } from '$lib/domain/materials.js';
 import { FLOOR_MATERIALS } from '$canvas/floor-materials.js';
+import { slabContributions } from '$lib/rf/slab-crossings.js';
 import { crossFloorSplit } from '$lib/rf/cross-floor.js';
 import type { ElevatedSurface } from '$lib/rf/surface-height.js';
 import type { Band } from '@aetherax/channels';
+import { releasePlanUrls } from './floorplan-urls.js';
 import { appState } from './app.svelte.js';
 
 export interface Floor {
@@ -160,21 +162,39 @@ export function addFloor(name?: string): Floor {
 }
 
 type FloorRemovedHook = (floorId: string) => void;
-let floorRemovedHook: FloorRemovedHook | null = null;
+const floorRemovedHooks = new Set<FloorRemovedHook>();
 
-export function onFloorRemoved(hook: FloorRemovedHook): void {
-	floorRemovedHook = hook;
+export function onFloorRemoved(hook: FloorRemovedHook): () => void {
+	floorRemovedHooks.add(hook);
+	return () => floorRemovedHooks.delete(hook);
+}
+
+export function resetFloors(): void {
+	const removed = floorState.floors;
+	const floor = createDefaultFloor();
+	floorState.floors = [floor];
+	switchFloor(floor.id);
+	releaseRemovedFloors(removed);
+}
+
+// Reuse the wall review, interior, solver mask and source cleanup hooks on project reset.
+function releaseRemovedFloors(removed: readonly Floor[]): void {
+	releasePlanUrls(removed, floorState.floors);
+	for (const floor of removed) {
+		for (const hook of floorRemovedHooks) hook(floor.id);
+	}
 }
 
 /** 按 id 删除楼层 */
 export function removeFloor(id: string): void {
-	if (floorState.floors.length <= 1) return;
+	const floor = getFloor(id);
+	if (floorState.floors.length <= 1 || !floor) return;
 	floorState.floors = floorState.floors.filter((f) => f.id !== id);
 	renumberFloors();
 	if (floorState.currentFloorId === id) {
-		floorState.currentFloorId = floorState.floors[0]!.id;
+		switchFloor(floorState.floors[0]!.id);
 	}
-	floorRemovedHook?.(id);
+	releaseRemovedFloors([floor]);
 }
 
 /** 切到某一层 */
@@ -184,6 +204,15 @@ export function switchFloor(id: string): void {
 		// 平铺/堆叠视图的卡片要保持自己的覆盖缩略图，不受这次切换影响。
 		if (appState.floorView === 'single') appState.showHeatmap = false;
 		floorState.currentFloorId = id;
+		appState.wallVectorDraft = null;
+		appState.columnDraft = null;
+		appState.surfaceDraft = null;
+		appState.planningDraft = [];
+		appState.planningDraftClosed = false;
+		appState.wallVectorSelected = null;
+		appState.wallColumnSelected = null;
+		appState.surfaceSelected = null;
+		appState.noteSelectedId = null;
 	}
 }
 
@@ -193,8 +222,6 @@ export function switchFloor(id: string): void {
  * 多层隔离并不随楼板数量线性增长。ITU-R P.1238-12 说穿过多层楼板的隔离有个上限，
  * 因为信号能沿楼外绕过去，绕行总损耗比各层楼板相加还低。
  */
-const ADDITIONAL_FLOOR_DB = 5;
-
 export function getFloorSlabAttenuation(floorIdA: string, floorIdB: string, band: Band): number {
 	if (floorIdA === floorIdB) return 0;
 	const sorted = floorsByLevel();
@@ -204,13 +231,8 @@ export function getFloorSlabAttenuation(floorIdA: string, floorIdB: string, band
 
 	const lo = Math.min(ia, ib);
 	const hi = Math.max(ia, ib);
-	let totalDb = 0;
-	for (let i = lo; i < hi; i++) {
-		// 第 `i` 层和第 `i + 1` 层之间的层间，是第 `i + 1` 层自己的楼板
-		const slabDb = boundarySlabLossDb(i + 1, band);
-		totalDb += i === lo ? slabDb : Math.min(slabDb, ADDITIONAL_FLOOR_DB);
-	}
-	return totalDb;
+	const losses = sorted.slice(lo + 1, hi + 1).map((_, i) => boundarySlabLossDb(lo + 1 + i, band));
+	return slabContributions(losses).reduce((sum, loss) => sum + loss, 0);
 }
 
 /**

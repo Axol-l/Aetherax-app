@@ -1,7 +1,7 @@
 import { decodeMask } from '$canvas/mask-codec.js';
 import { decodeMaterialMask } from '$canvas/region-labels.js';
 import { rasteriseWalls, DEFAULT_WALL_BAND } from './wall-raster.js';
-import { floorState } from './floor-state.svelte.js';
+import { floorState, onFloorRemoved } from './floor-state.svelte.js';
 
 /**
  * 按楼层缓存的已解码墙体掩码。
@@ -36,7 +36,9 @@ function maskId(mask: object | null | undefined): number {
 	return id;
 }
 
-const floorMaskCache = new Map<string, DecodedFloorMask>();
+onFloorRemoved(invalidateSolverMaskCache);
+
+let floorMaskCache = new Map<string, DecodedFloorMask>();
 
 /**
  * 楼层墙线段数组的身份标识，用来缓存推导出的掩码。
@@ -57,6 +59,7 @@ function wallsId(walls: object | null | undefined): number {
  * 取某个楼层解码后的墙体掩码。
  */
 export async function getFloorMask(floorId: string): Promise<DecodedFloorMask | null> {
+	const cache = floorMaskCache;
 	const floor = floorState.floors.find((f) => f.id === floorId);
 
 	/*
@@ -70,8 +73,8 @@ export async function getFloorMask(floorId: string): Promise<DecodedFloorMask | 
 		const rtMask = floor?.roomTypeMask;
 		// 空数组不算一种身份：`floor.columns ?? []` 每次调用都是新数组，拿它做键会永远
 		// 命中不了缓存。
-		const key = `${floorId}:walls${wallsId(walls)}:cols${columns.length > 0 ? wallsId(columns) : 0}:${stored ? `${stored.width}x${stored.height}@${stored.originX ?? 0},${stored.originY ?? 0}` : 'own'}:rt${maskId(rtMask)}`;
-		const cached = floorMaskCache.get(floorId);
+		const key = `${floorId}:walls${walls.length > 0 ? wallsId(walls) : 0}:cols${columns.length > 0 ? wallsId(columns) : 0}:${stored ? `${stored.width}x${stored.height}@${stored.originX ?? 0},${stored.originY ?? 0}` : 'own'}:rt${maskId(rtMask)}`;
+		const cached = cache.get(floorId);
 		if (cached && cached.sourceKey === key) return cached;
 
 		const masks = rasteriseWalls(
@@ -112,7 +115,7 @@ export async function getFloorMask(floorId: string): Promise<DecodedFloorMask | 
 				originY: masks.originY,
 				sourceKey: key
 			};
-			floorMaskCache.set(floorId, entry);
+			cache.set(floorId, entry);
 			return entry;
 		}
 	}
@@ -123,8 +126,8 @@ export async function getFloorMask(floorId: string): Promise<DecodedFloorMask | 
 	if (!floor?.wallMask) return null;
 	const wm = floor.wallMask;
 	const rtMask = floor.roomTypeMask;
-	const key = `${floorId}:${wm.width}x${wm.height}:${wm.originX ?? 0},${wm.originY ?? 0}:${floor.wallMaterial}:rt${maskId(rtMask)}`;
-	const cached = floorMaskCache.get(floorId);
+	const key = `${floorId}:${wm.width}x${wm.height}:${wm.originX ?? 0},${wm.originY ?? 0}:${floor.wallMaterial}:wm${maskId(wm)}:mm${maskId(floor.materialMask)}:rt${maskId(rtMask)}`;
+	const cached = cache.get(floorId);
 	if (cached && cached.sourceKey === key) return cached;
 
 	const decoded = await decodeMask(wm.dataUrl, wm.width, wm.height);
@@ -140,7 +143,7 @@ export async function getFloorMask(floorId: string): Promise<DecodedFloorMask | 
 		originY: wm.originY ?? 0,
 		sourceKey: key
 	};
-	floorMaskCache.set(floorId, entry);
+	cache.set(floorId, entry);
 	return entry;
 }
 
@@ -158,5 +161,6 @@ async function decodeRoomTypes(
 
 /** 墙体变化时让掩码缓存失效。 */
 export function invalidateSolverMaskCache(): void {
-	floorMaskCache.clear();
+	// Pending decodes keep their old map and cannot repopulate the new cache.
+	floorMaskCache = new Map();
 }

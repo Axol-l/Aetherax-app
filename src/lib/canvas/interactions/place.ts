@@ -33,8 +33,11 @@ export class PlaceHandler {
 		 * 壁挂设备不受此限制：它本就装在墙上，下方贴墙检查会拒绝一米内无墙的点击。
 		 */
 		const floorId = floorState.currentFloorId;
+		const stillPlacing = () => floorState.currentFloorId === floorId && appState.apPlaceMode;
 		if (mount !== 'wall' && !projectMeta.allowOutsideRooms) {
-			if (floorId && !(await isInsideInterior(floorId, worldPoint.x, worldPoint.y))) {
+			const inside = !floorId || await isInsideInterior(floorId, worldPoint.x, worldPoint.y);
+			if (!stillPlacing()) return;
+			if (!inside) {
 				appState.placementNotice = t(
 					'Outside the building. Turn on "Allow APs outside the floor boundary" to place an access point here.'
 				);
@@ -44,10 +47,11 @@ export class PlaceHandler {
 
 		let x = worldPoint.x;
 		let y = worldPoint.y;
-		let facingDeg = 0;
+		let facingDeg: number | null = null;
 		if (mount === 'wall' && floorId) {
 			const wupm = getEffectiveWupm();
 			const snap = await wallSnapForFloor(floorId, x, y, wupm);
+			if (!stillPlacing()) return;
 			if (!snap || snap.distanceW > WALL_MOUNT_REACH_M * wupm) {
 				appState.placementNotice = t(
 					'A wall-mounted access point has to sit on a wall: click within a metre of one, or pick another mounting.'
@@ -59,6 +63,7 @@ export class PlaceHandler {
 			facingDeg = snap.facingDeg;
 		}
 
+		if (!stillPlacing()) return;
 		const ap = addAp(x, y, facingDeg, appState.apPlaceMount);
 		appState.placementNotice = null;
 		selectAp(ap.id);

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { floorState } from './floor-state.svelte.js';
+import { floorState, resetFloors } from './floor-state.svelte.js';
 import { wallState, type VectorReview } from './wall-state.svelte.js';
 
 const review = (walls: number): VectorReview => ({
@@ -17,6 +17,21 @@ describe('per-floor wall review', () => {
 			{ id: 'floor-b', name: 'Floor 2' }
 		] as unknown as typeof floorState.floors;
 		floorState.currentFloorId = 'floor-a';
+	});
+
+	it('drops reviews for every old floor on project reset', () => {
+		const previous = floorState.floors;
+		wallState.vectorReview = review(3);
+		floorState.currentFloorId = 'floor-b';
+		wallState.vectorReview = review(6);
+		resetFloors();
+		expect(floorState.floors).toHaveLength(1);
+		expect(floorState.currentFloorId).toBe(floorState.floors[0]!.id);
+		floorState.floors = previous;
+		for (const floor of previous) {
+			floorState.currentFloorId = floor.id;
+			expect(wallState.vectorReview).toBeNull();
+		}
 	});
 
 	it('does not show a review from another floor', () => {

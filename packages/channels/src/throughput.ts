@@ -55,14 +55,15 @@ function standardKey(wifiStandard: string): string {
 
 // 获取理论物理层速率
 export function getPhyRate(
-	wifiStandard: string,
+	wifiStandard: string | undefined,
 	streams: number,
 	channelWidth: ChannelWidth
 ): number {
-	const key = `${standardKey(wifiStandard)}_${channelWidth}`;
-	const rates = PHY_RATES[key];
-	if (!rates) return 100; // fallback
-	return rates[Math.min(streams, 4)] ?? rates[2] ?? 100;
+	const standard = standardKey(wifiStandard || (channelWidth === 320 ? 'WiFi 7' : 'WiFi 6'));
+	const maxWidth = standard === 'wifi7' ? 320 : standard === 'wifi4' ? 40 : 160;
+	const rates = PHY_RATES[standard + '_' + Math.min(channelWidth, maxWidth)];
+	const count = Number.isFinite(streams) ? Math.max(1, Math.min(4, Math.floor(streams))) : 1;
+	return rates?.[count] ?? 100;
 }
 
 export interface ThroughputEstimate {
@@ -99,10 +100,7 @@ export function estimateThroughput(
 
 	return aps.map((ap) => {
 		// Use model-specific PHY rate if available, otherwise generic fallback
-		const phyRate =
-			ap.wifiStandard && ap.streams
-				? getPhyRate(ap.wifiStandard, ap.streams, ap.channelWidth)
-				: getPhyRate('WiFi 6', 2, ap.channelWidth); // conservative default
+		const phyRate = getPhyRate(ap.wifiStandard, ap.streams ?? 2, ap.channelWidth);
 		const baseRate = phyRate * efficiency;
 
 		// Co-channel contention: N_effective = 1 + sum of overlapping signal strengths
@@ -125,6 +123,5 @@ export function estimateThroughput(
 
 // 提供通用理论速率
 export function getBaseRate(_band: Band, channelWidth: ChannelWidth): number {
-	// Generic fallback for heatmap (no model info): WiFi 6, 2 streams
-	return getPhyRate('WiFi 6', 2, channelWidth);
+	return getPhyRate(undefined, 2, channelWidth);
 }

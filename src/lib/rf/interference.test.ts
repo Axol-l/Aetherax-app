@@ -324,7 +324,7 @@ describe('conflict matrix and colouring', () => {
 				overlap
 			);
 			expect(channels.slice(0, 3)).toEqual([36, 149, 36]);
-			expect(channels[3]).toBe(48);
+			expect(channels[3]).toBe(165);
 			// 结果确实无重叠，这正是取它的意义。
 			for (let i = 0; i < 3; i++) expect(overlap(3, channels[3]!, i, channels[i]!)).toBe(0);
 		});
@@ -383,8 +383,7 @@ describe('conflict matrix and colouring', () => {
 			['5ghz', '5ghz', '5ghz', '5ghz'],
 			[80, 80, 80, 20]
 		);
-		// 四个互相冲突的 AP 只用常用信道表着色时，20 MHz 的那个没有表项可用，
-		// 只能与已有信道完全共用。
+		// The third 80 MHz AP is fixed on a DFS block. Only channel 165 is clear for 20 MHz.
 		const adjacency = [
 			[1, 2, 3],
 			[0, 2, 3],
@@ -393,15 +392,13 @@ describe('conflict matrix and colouring', () => {
 		];
 
 		it('moves a forced overlap onto a clear centre', () => {
-			// 两个源共用一个信道（20 MHz 的那个没有表项可用），其中任一移到更窄的空闲信道即可解决；
-			// 移动哪一个取决于遍历顺序而非建模选择，结果才重要。
 			const widened = widenAssignment(
-				[36, 149, 165, 36],
+				[36, 149, 100, 36],
 				adjacency,
-				[five80, five80, five80, five20],
+				[five80, five80, [100], five20],
 				overlap
 			);
-			expect(widened).toContain(48);
+			expect(widened[3]).toBe(165);
 			expect(widened).toHaveLength(4);
 			for (let i = 0; i < 4; i++) {
 				for (const j of adjacency[i]!) {
@@ -409,23 +406,23 @@ describe('conflict matrix and colouring', () => {
 				}
 			}
 			// 结果已不同于原分配，必然有源被挪动。
-			expect(widened).not.toEqual([36, 149, 165, 36]);
+			expect(widened).not.toEqual([36, 149, 100, 36]);
 		});
 
 		it('leaves an assignment alone when it is already clear', () => {
-			const already = [36, 149, 165, 48];
-			expect(widenAssignment(already, adjacency, [five80, five80, five80, five20], overlap)).toEqual(
+			const already = [36, 149, 100, 165];
+			expect(widenAssignment(already, adjacency, [five80, five80, [100], five20], overlap)).toEqual(
 				already
 			);
 		});
 
 		it('does not touch a pinned source', () => {
 			const widened = widenAssignment(
-				[36, 149, 165, 36],
+				[36, 149, 100, 36],
 				adjacency,
-				[five80, five80, five80, five20],
+				[five80, five80, [100], five20],
 				overlap,
-				[false, false, false, true]
+				[false, false, true, true]
 			);
 			expect(widened[3]).toBe(36);
 		});

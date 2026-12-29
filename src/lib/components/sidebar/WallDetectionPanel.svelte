@@ -4,9 +4,12 @@
 	 */
 	import { wallState, type WallMaskData } from '$state/wall-state.svelte';
 	import { canvasState } from '$state/canvas.svelte';
-	import { floorplanState } from '$state/floorplan-state.svelte';
-	import { currentFloor } from '$state/floor-state.svelte';
+	import { currentFloor, floorState } from '$state/floor-state.svelte';
+	import { pushState } from '$state/history.svelte';
 	import { scheduleSave } from '$state/persistence.svelte';
+	import { setFloorWallsFromSegments, traceFloorWalls } from '$state/wall-trace.js';
+	import { forgetInterior } from '$state/ap-interior.js';
+	import { invalidateSolverMaskCache } from '$state/solver.svelte.js';
 	import { detectVectorFloorplan, type ReviewableElement } from '$canvas/vector-detect.js';
 	import type { ElementRole } from '$canvas/vector-elements.js';
 	import Icon from '$components/shared/Icon.svelte';
@@ -47,9 +50,11 @@
 		if (!review || busy) return;
 		busy = true;
 		failed = false;
+		canvasState.reviewHighlight = null;
 		try {
 			const overrides = new Map(review.overrides);
-			if (review.elements[id]?.role === role && !overrides.has(id)) {
+			const element = review.elements.find((candidate) => candidate.id === id);
+			if (element?.role === role && !overrides.has(id)) {
 				return;
 			}
 			overrides.set(id, role);
@@ -64,6 +69,7 @@
 		if (!review || busy || review.overrides.size === 0) return;
 		busy = true;
 		failed = false;
+		canvasState.reviewHighlight = null;
 		try {
 			await reRead(new Map());
 		} finally {
@@ -73,13 +79,21 @@
 
 	async function reRead(overrides: Map<number, ElementRole>): Promise<void> {
 		if (!review) return;
-		const detection = await detectVectorFloorplan(review.source, review.targetWidth, overrides);
+		const targetFloorId = floorState.currentFloorId;
+		const currentReview = review;
+		const detection = await detectVectorFloorplan(
+			currentReview.source,
+			currentReview.targetWidth,
+			overrides
+		);
+		if (floorState.currentFloorId !== targetFloorId) return;
 		if (!detection) {
 			// The edit removed the last wall-shaped element. Say so instead of leaving the
 			// panel showing a state the mask does not have.
 			failed = true;
 			return;
 		}
+		pushState();
 		// Masks come back anchored at the drawing's own origin; this floor may have been
 		// moved, and the canvas reads the origin off the mask.
 		const offset = underlayOffset();
@@ -91,11 +105,35 @@
 			summary: detection.summary,
 			elements: detection.elements,
 			overrides,
-			source: review.source,
-			targetWidth: review.targetWidth
+			source: currentReview.source,
+			targetWidth: currentReview.targetWidth
 		};
+		const floor = floorState.floors.find((f) => f.id === targetFloorId);
+		if (floor) {
+			floor.walls = [];
+			floor.columns = [];
+			const offsetSegments = (detection.segments ?? []).map((segment) => ({
+				...segment,
+				ax: segment.ax + offset.x,
+				ay: segment.ay + offset.y,
+				bx: segment.bx + offset.x,
+				by: segment.by + offset.y
+			}));
+			const written = setFloorWallsFromSegments(targetFloorId, offsetSegments);
+			if (written === 0) await traceFloorWalls(targetFloorId);
+			if (floorState.currentFloorId !== targetFloorId) return;
+		}
+		forgetInterior(targetFloorId);
+		invalidateSolverMaskCache();
+		canvasState.reviewHighlight = null;
 		scheduleSave();
 	}
+
+	$effect(() => {
+		return () => {
+			canvasState.reviewHighlight = null;
+		};
+	});
 
 	function underlayOffset(): { x: number; y: number } {
 		const floor = currentFloor();

@@ -25,9 +25,19 @@ import type { Band } from '@aetherax/channels';
 import { decodeMask, type DecodedWallMask } from '$canvas/mask-codec.js';
 import { decodeMaterialMask } from '$canvas/region-labels.js';
 import { getMaterialDbTable } from '$lib/domain/materials.js';
+import { isVoidRoomType } from '$lib/domain/room-types.js';
 import { buildRoomDomain } from '$canvas/rooms.js';
-import { coverageMarginDb, coverageThresholdMarginDb, coverageHorizontalReach, slabDbOf, COVERAGE_SNR_DB } from '$lib/rf/propagation.js';
-import { violatesAt } from '$lib/rf/interference.js';
+import {
+	ccaThresholdDbm,
+	coverageMarginDb,
+	coverageThresholdMarginDb,
+	coverageHorizontalReach,
+	slabDbOf,
+	RECEIVER_SENSITIVITY_DBM,
+	thermalNoiseFloorDbm
+} from '$lib/rf/propagation.js';
+import { makeInterferenceLookup } from '$lib/rf/channel-overlap.js';
+import { contendsAt, violatesAt } from '$lib/rf/interference.js';
 import { slabLossFactor, type SlabCrossing } from '$lib/rf/cross-floor.js';
 import { splitWallRunLoss, wallRunLoss, type WallRun } from '$lib/rf/link-budget.js';
 import {
@@ -55,6 +65,10 @@ let cachedMaskUrl: string | null = null;
 /** 缓存的掩码原点放在哪。楼层平移时 URL 不会变，所以要单独记。 */
 let cachedMaskOriginX = 0;
 let cachedMaskOriginY = 0;
+let cachedMaterialMaskUrl: string | null = null;
+let cachedRoomTypeMaskUrl: string | null = null;
+let cachedPlanningAreaKey = '';
+let cachedMinRoomRadius = 0;
 let cachedMask: DecodedWallMask | null = null;
 let cachedSamples: Array<{ x: number; y: number }> | null = null;
 let cachedSamplePixelIdx: number[] | null = null;
@@ -68,6 +82,17 @@ let densityCache: Awaited<ReturnType<typeof buildDensityMap>> | null = null;
 let densityCacheKey = '';
 /** 正在后台构建的那个 key，避免同一个请求重复起两次。 */
 let densityBuilding: string | null = null;
+
+function densityKeyFor(width: number, height: number, floor: Floor): string {
+	return [
+		floor.id,
+		`${width}x${height}`,
+		floor.wallMask?.dataUrl ?? cachedMaskUrl ?? '',
+		floor.roomTypeMask?.dataUrl ?? '',
+		JSON.stringify(floor.roomDensityOverrides ?? {}),
+		JSON.stringify(floor.roomCustomLabels ?? {})
+	].join('|');
+}
 
 /**
  * 在后台算某层的密度图
@@ -84,9 +109,19 @@ function buildDensityInBackground(
 		void (async () => {
 			try {
 				const built = await buildDensityMap(width, height, floor);
-				// 算的时候楼层或掩码可能已经变了，只保留仍然符合 key 的结果。
+				// 算的时候楼层或掩码可能已经变了，只保留仍然符合当前楼层与 key 的结果。
+				const active = currentFloor();
+				if (
+					!active ||
+					active.id !== floor.id ||
+					densityKeyFor(width, height, active) !== key
+				) {
+					return;
+				}
 				densityCache = built;
 				densityCacheKey = key;
+				// 先清掉用均匀权重算出的旧缓存项，否则 updateCoverage() 会直接命中缓存跳过重算。
+				floorCoverage.delete(floor.id);
 				await updateCoverage();
 			} catch {
 				// 密度图算失败就继续用均匀的那份
@@ -99,48 +134,76 @@ function buildDensityInBackground(
 /** 缓存掩码的逐像素材质 id，没有就是 null。 */
 let cachedMaterialData: Uint8Array | null = null;
 
-async function ensureCoverageCache(): Promise<boolean> {
+let coverageRequest = 0;
+
+async function ensureCoverageCache(request: number): Promise<boolean> {
 	const mask = wallState.wallMask;
 	if (!mask) return false;
+	const floor = floorState.floors.find((f) => f.id === floorState.currentFloorId);
+	const matUrl = wallState.materialMask?.dataUrl ?? null;
+	const rtUrl = wallState.roomTypeMask?.dataUrl ?? null;
+	const areaKey = isUsablePlanningArea(floor?.planningArea)
+		? floor!.planningArea!.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(';')
+		: '';
+	const minRadius = minRoomRadiusWu(floorState.currentFloorId);
 	if (
 		mask.dataUrl === cachedMaskUrl &&
 		(mask.originX ?? 0) === cachedMaskOriginX &&
 		(mask.originY ?? 0) === cachedMaskOriginY &&
-		cachedMask &&
+		matUrl === cachedMaterialMaskUrl &&
+		rtUrl === cachedRoomTypeMaskUrl &&
+		areaKey === cachedPlanningAreaKey &&
+		minRadius === cachedMinRoomRadius &&
+		cachedMask?.width === mask.width && cachedMask.height === mask.height &&
 		cachedSamples
 	) {
-		return true;
+		return cachedSamples.length > 0;
 	}
 
-	cachedMask = await decodeMask(mask.dataUrl, mask.width, mask.height);
+	// Publish decoded layers together so a new request never sees a half-updated cache.
+	const decodeLayer = (layer: Floor['materialMask']) =>
+		layer && layer.width === mask.width && layer.height === mask.height
+			? decodeMaterialMask(layer.dataUrl, layer.width, layer.height)
+			: null;
+	const [decoded, material, rtData] = await Promise.all([
+		decodeMask(mask.dataUrl, mask.width, mask.height),
+		decodeLayer(wallState.materialMask),
+		decodeLayer(wallState.roomTypeMask)
+	]);
+	if (request !== coverageRequest || floor !== currentFloor()) return false;
+	cachedMask = decoded;
+	cachedMaterialData = material;
 	cachedMask.originX = mask.originX ?? 0;
 	cachedMask.originY = mask.originY ?? 0;
 	cachedMaskUrl = mask.dataUrl;
 	cachedMaskOriginX = mask.originX ?? 0;
 	cachedMaskOriginY = mask.originY ?? 0;
-
-	// 墙体材质也一起解
-	const matMask = wallState.materialMask;
-	cachedMaterialData =
-		matMask && matMask.width === mask.width && matMask.height === mask.height
-			? await decodeMaterialMask(matMask.dataUrl, matMask.width, matMask.height)
-			: null;
+	cachedMaterialMaskUrl = matUrl;
+	cachedRoomTypeMaskUrl = rtUrl;
+	cachedPlanningAreaKey = areaKey;
+	cachedMinRoomRadius = minRadius;
 
 	// 覆盖采样集
 	const { interior } = buildRoomDomain(cachedMask.data, mask.width, mask.height, {
-		minRegionRadius: minRoomRadiusWu(floorState.currentFloorId),
+		minRegionRadius: minRadius,
 		trimWallAdjacent: true
 	});
 
-	const currentFloorForArea = floorState.floors.find((f) => f.id === floorState.currentFloorId);
-	if (isUsablePlanningArea(currentFloorForArea?.planningArea)) {
+	// 空洞/中庭（Void / Atrium）不计入可覆盖室内与业务需求。
+	if (rtData) {
+		for (let i = 0; i < interior.length; i++) {
+			if (interior[i] && isVoidRoomType(rtData[i]!)) interior[i] = 0;
+		}
+	}
+
+	if (isUsablePlanningArea(floor?.planningArea)) {
 		clipInteriorToPlanningArea(
 			interior,
 			mask.width,
 			mask.height,
 			mask.originX ?? 0,
 			mask.originY ?? 0,
-			currentFloorForArea!.planningArea!
+			floor!.planningArea!
 		);
 	}
 
@@ -168,7 +231,16 @@ async function ensureCoverageCache(): Promise<boolean> {
 }
 
 /** 按当前 AP 位置算实时覆盖率 */
+function resetCoverage(): void {
+	optimizerState.coverage = 0;
+	optimizerState.interference = 0;
+	optimizerState.contention = 0;
+	optimizerState.interferenceMeasured = false;
+	optimizerState.interferenceKnown = false;
+}
+
 export async function updateCoverage(): Promise<void> {
+	const request = ++coverageRequest;
 	/*
 	 * 在这次计算加上自己那个数之前，先把每个存下来的数字和它声称描述的方案对一遍。
 	 */
@@ -193,31 +265,38 @@ export async function updateCoverage(): Promise<void> {
 		return;
 	}
 	if (apState.aps.length === 0 || !wallState.wallMask) {
-		optimizerState.coverage = 0;
+		resetCoverage();
 		return;
 	}
 
 	const curFloorId = floorState.currentFloorId;
+	const basis = coverageBasis(curFloorId);
 	/*
 	 * 切回已经算过的楼层时直接复用该层缓存。
 	 * 覆盖率和设备负载只取决于这一层的几何/AP/门限，全部包含在 basis 里。
 	 */
 	const cachedFloor = floorCoverage.get(curFloorId);
-	if (cachedFloor && cachedFloor.basis === coverageBasis(curFloorId) && cachedFloor.devices !== undefined) {
+	if (cachedFloor && cachedFloor.basis === basis && cachedFloor.devices !== undefined) {
 		debug(`[coverage] ${curFloorId} cache hit`);
 		optimizerState.coverage = cachedFloor.coverage;
+		optimizerState.interference = cachedFloor.interference ?? 0;
+		optimizerState.contention = cachedFloor.contention ?? 0;
+		optimizerState.interferenceMeasured = cachedFloor.interferenceMeasured ?? false;
+		optimizerState.interferenceKnown = cachedFloor.interferenceKnown ?? false;
 		return;
 	}
 	debug(`[coverage] ${curFloorId} cache miss`);
 
-	if (!(await ensureCoverageCache()) || !cachedMask || !cachedSamples) {
+	const ready = await ensureCoverageCache(request);
+	if (request !== coverageRequest || curFloorId !== floorState.currentFloorId) return;
+	if (!ready || !cachedMask || !cachedSamples) {
 		// 这一步失败时覆盖率会静默读成 0
 		console.warn(
 			'[optimizer] coverage unavailable:',
 			cachedMask ? 'wall mask decoded' : 'wall mask NOT decoded',
 			cachedSamples ? 'samples ready' : 'NO interior samples - is any room enclosed by walls?'
 		);
-		optimizerState.coverage = 0;
+		resetCoverage();
 		return;
 	}
 
@@ -241,14 +320,7 @@ export async function updateCoverage(): Promise<void> {
 	 * 密度图缓存
 	 */
 	const densityFloor = currentFloor();
-	const densityKey = [
-		densityFloor.id,
-		`${width}x${height}`,
-		cachedMaskUrl ?? '',
-		wallState.roomTypeMask?.dataUrl ?? '',
-		JSON.stringify(densityFloor.roomDensityOverrides ?? {}),
-		JSON.stringify(densityFloor.roomCustomLabels ?? {})
-	].join('|');
+	const densityKey = densityKeyFor(width, height, densityFloor);
 	if (densityKey !== densityCacheKey) {
 		if (densityCache) densityCache = null;
 		buildDensityInBackground(densityKey, width, height, densityFloor);
@@ -333,6 +405,8 @@ export async function updateCoverage(): Promise<void> {
 			});
 		}
 	}
+	if (request !== coverageRequest || curFloorId !== floorState.currentFloorId ||
+		basis !== coverageBasis(curFloorId)) return;
 	const allAps = [
 		...localAps.map((ap) => ({
 			...ap,
@@ -403,6 +477,12 @@ export async function updateCoverage(): Promise<void> {
 	 */
 	const channels = allAps.map((ap) => ap.assignedChannel ?? 0);
 	/** 每个 AP 都有信道，所以这是个实测值，不是上界。 */
+	const bands = allAps.map((ap) => ap.band);
+	const widths = allAps.map((ap) => ap.channelWidth);
+	const overlap = makeInterferenceLookup(bands, widths, undefined, apState.regulatoryDomain);
+	const ccaLimit = ccaThresholdDbm(Math.min(...widths)) - RECEIVER_SENSITIVITY_DBM;
+	const horizon = Math.min(0, ccaLimit - coverageThresholdMarginDb());
+	let contendedWeight = 0;
 	const channelsKnown = channels.every((channel) => channel > 0);
 	const margins = new Float64Array(allAps.length);
 	let degradedWeight = 0;
@@ -423,7 +503,9 @@ export async function updateCoverage(): Promise<void> {
 			const verticalAbs = Math.abs(vertical);
 			const horiz = Math.sqrt(dx * dx + dy * dy);
 
-			if (horiz > coverageHorizontalReach(ap.interferenceRadius, 0, 0)) continue;
+			if (horiz > coverageHorizontalReach(ap.interferenceRadius / wupmForGap, 0, 0, horizon) * wupmForGap) {
+				continue;
+			}
 			// 跨层路径按三维算，和热力图一致。
 			const dist = vertical !== 0 ? Math.hypot(horiz, vertical) : horiz;
 			const slabDb = slabDbOf(ap.signalScale);
@@ -432,7 +514,18 @@ export async function updateCoverage(): Promise<void> {
 				crossings && crossings.length > 0
 					? slabDb * slabLossFactor(crossings, ap.x - ox, ap.y - oy, sample.x, sample.y)
 					: slabDb;
-			if (horiz >= coverageHorizontalReach(ap.interferenceRadius, slabLoss, verticalAbs)) continue;
+			if (
+				horiz >=
+				coverageHorizontalReach(
+					ap.interferenceRadius / wupmForGap,
+					slabLoss,
+					verticalAbs / wupmForGap,
+					horizon
+				) *
+					wupmForGap
+			) {
+				continue;
+			}
 			const targetRun: WallRun = {
 				mask: data,
 				width,
@@ -486,7 +579,8 @@ export async function updateCoverage(): Promise<void> {
 				{ x: sample.x + ox, y: sample.y + oy },
 				ap.band,
 				tablesFor(ap.band),
-				wupmForGap
+				wupmForGap,
+				dbLoss
 			);
 
 			const wallLossDb = dbLoss;
@@ -494,11 +588,19 @@ export async function updateCoverage(): Promise<void> {
 
 			const deck =
 				(sampleHeightWu[i] ?? 0) > 0
-					? deckCrossing(surfaces, sample.x + ox, sample.y + oy, vertical / surfaceWupm)
+					? deckCrossing(
+							surfaces,
+							sample.x + ox,
+							sample.y + oy,
+							vertical / surfaceWupm + projectMeta.clientHeight
+						)
 					: null;
-			if (deck) dbLoss += deck.lossDb;
-			dbLoss += antennaRayLossDb(antennaProfileFor(ap), vertical, dx, dy);
-			const margin = coverageMarginDb(dist, ap.interferenceRadius) - dbLoss;
+			const deckLoss = deck ? deck.lossDb : 0;
+			if (deckLoss > 0) dbLoss += deckLoss;
+			const apProfile = antennaProfileFor(ap);
+			dbLoss += antennaRayLossDb(apProfile, vertical, dx, dy);
+			const radiusM = ap.interferenceRadius / wupmForGap;
+			const margin = coverageMarginDb(dist / wupmForGap, radiusM) - dbLoss;
 			if (margin > bestMargin) bestMargin = margin;
 			if (margin > margins[index]!) margins[index] = margin;
 			apMargins[index]!.push(margin);
@@ -535,10 +637,18 @@ export async function updateCoverage(): Promise<void> {
 				let diffractedMw = 0;
 				for (const path of paths) {
 					if (!(path.lossDb > 0)) continue;
+					const edgeAntLoss = antennaRayLossDb(
+						apProfile,
+						vertical - path.z,
+						path.x - ap.x,
+						path.y - ap.y
+					);
 					const diffractedMargin =
-						coverageMarginDb((path.d1 + path.d2) * wupmForGap, ap.interferenceRadius) -
-						(wallLossDb + path.lossDb) +
-						(dbLoss - wallLossDb);
+						coverageMarginDb((path.d1 + path.d2) / wupmForGap, radiusM) -
+						path.lossDb -
+						slabLoss -
+						deckLoss -
+						edgeAntLoss;
 					diffractedMw += 10 ** (diffractedMargin / 10);
 				}
 				if (diffractedMw > 0) {
@@ -573,10 +683,20 @@ export async function updateCoverage(): Promise<void> {
 							ap.band as Band,
 							[bounce.wallIndex]
 						);
+					const bounceAntLoss = antennaRayLossDb(
+						apProfile,
+						vertical,
+						bounce.x - ap.x,
+						bounce.y - ap.y
+					);
+					const bounceDistM = Math.hypot(bounce.length, vertical) / wupmForGap;
 					const reflectedMargin =
-						coverageMarginDb(bounce.length, ap.interferenceRadius) +
+						coverageMarginDb(bounceDistM, radiusM) +
 						10 * Math.log10(bounce.powerRatio) -
-						legLoss;
+						legLoss -
+						slabLoss -
+						deckLoss -
+						bounceAntLoss;
 					if (reflectedMargin > bestMargin) bestMargin = reflectedMargin;
 					if (reflectedMargin > margins[index]!) margins[index] = reflectedMargin;
 				}
@@ -612,10 +732,20 @@ export async function updateCoverage(): Promise<void> {
 							ap.band as Band,
 							[second.wallIndex2]
 						);
+					const secondAntLoss = antennaRayLossDb(
+						apProfile,
+						vertical,
+						second.x - ap.x,
+						second.y - ap.y
+					);
+					const secondDistM = Math.hypot(second.length, vertical) / wupmForGap;
 					const reflectedMargin =
-						coverageMarginDb(second.length, ap.interferenceRadius) +
+						coverageMarginDb(secondDistM, radiusM) +
 						10 * Math.log10(second.powerRatio * second.powerRatio2) -
-						legLoss;
+						legLoss -
+						slabLoss -
+						deckLoss -
+						secondAntLoss;
 					if (reflectedMargin > bestMargin) bestMargin = reflectedMargin;
 					if (reflectedMargin > margins[index]!) margins[index] = reflectedMargin;
 				}
@@ -632,9 +762,17 @@ export async function updateCoverage(): Promise<void> {
 					) {
 						continue;
 					}
-					const horizontal = Math.hypot(sx - scatter.x, sy - scatter.y);
-					const d1M = Math.hypot(horizontal, scatter.z - vertical) / surfaceWupm;
-					const d2M = Math.hypot(horizontal, scatter.z) / surfaceWupm;
+					const d1M =
+						Math.hypot(scatter.x - ap.x, scatter.y - ap.y, vertical - scatter.z) /
+						surfaceWupm;
+					const d2M =
+						Math.hypot(sx - scatter.x, sy - scatter.y, scatter.z) / surfaceWupm;
+					const d1Clamped = Math.max(0.5, d1M);
+					const d2Clamped = Math.max(0.5, d2M);
+					const sumM = d1Clamped + d2Clamped;
+					const spreading =
+						(sumM * sumM) / (d1Clamped * d1Clamped * d2Clamped * d2Clamped);
+					const effArea = Math.min(1, scatter.areaM2 * spreading);
 					const factor =
 						scatteringFactor({
 							wall: scatter.wall,
@@ -644,14 +782,20 @@ export async function updateCoverage(): Promise<void> {
 							material: scatter.wall.material,
 							band: ap.band as Band,
 							normalization: scatter.directiveNorm
-						}) * scatter.areaM2;
+						}) * effArea;
 					if (factor <= 0) continue;
+					const scatterAntLoss = antennaRayLossDb(
+						apProfile,
+						vertical - scatter.z,
+						scatter.x - ap.x,
+						scatter.y - ap.y
+					);
 					const scatteredMargin =
-						coverageMarginDb(
-							(d1M + d2M) * surfaceWupm,
-							ap.interferenceRadius
-						) +
-						10 * Math.log10(factor);
+						coverageMarginDb(d1M + d2M, radiusM) +
+						10 * Math.log10(factor) -
+						slabLoss -
+						deckLoss -
+						scatterAntLoss;
 					if (scatteredMargin > bestMargin) bestMargin = scatteredMargin;
 					if (scatteredMargin > margins[index]!) margins[index] = scatteredMargin;
 				}
@@ -660,19 +804,21 @@ export async function updateCoverage(): Promise<void> {
 		const w = sampleDensity[i] ?? 1;
 		bestMargins.push(bestMargin);
 		if (bestMargin >= coverageThresholdMarginDb()) coveredWeight += w;
+		if (channelsKnown && contendsAt(margins, channels, allAps.length, 0, ccaLimit, overlap)) {
+			contendedWeight += w;
+		}
 		for (let k = 0; k < margins.length; k++) {
 			if (!(margins[k]! > 0)) margins[k] = -Infinity;
 		}
-		if (channelsKnown && violatesAt(margins, channels, allAps.length, 0, null)) degradedWeight += w;
+		if (channelsKnown && violatesAt(margins, channels, allAps.length, 0, bands, overlap)) degradedWeight += w;
 		totalWeight += w;
 	}
 
 	optimizerState.coverage = totalWeight > 0 ? Math.round((coveredWeight / totalWeight) * 100) : 0;
 	optimizerState.interferenceMeasured = channelsKnown && totalWeight > 0;
 	optimizerState.interferenceKnown = channelsKnown;
-	if (channelsKnown && totalWeight > 0) {
-		optimizerState.interference = Math.round((degradedWeight / totalWeight) * 100);
-	}
+	optimizerState.interference = totalWeight > 0 ? Math.round(100 * degradedWeight / totalWeight) : 0;
+	optimizerState.contention = totalWeight > 0 ? Math.round(100 * contendedWeight / totalWeight) : 0;
 
 	// debug(
 	// 	`[coverage] ${cachedSamples.length} samples × ${apState.aps.length} APs in ${Math.round(performance.now() - coverageStarted)} ms`
@@ -701,13 +847,15 @@ export async function updateCoverage(): Promise<void> {
 		devices = 0;
 		for (let i = 0; i < cachedInteriorMask.length; i++) {
 			if (!cachedInteriorMask[i]) continue;
+			const roomTypeId = densityResult.roomTypeData[i] ?? 0;
+			if (isVoidRoomType(roomTypeId)) continue;
 			const raw = densityResult.map[i]!;
 			const density = (raw >= 0 ? raw : baseline) * projectMeta.densityScale;
 			devices += density * areaPerPixel;
 			demandMbps +=
 				density *
 				areaPerPixel *
-				roomDemandMbps(densityResult.roomTypeData[i] ?? 0) *
+				roomDemandMbps(roomTypeId) *
 				projectMeta.activityFactor;
 		}
 	}
@@ -725,11 +873,16 @@ export async function updateCoverage(): Promise<void> {
 	let supplyMbps = 0;
 	for (let i = 0; i < localAps.length; i++) {
 		const ap = localAps[i]!;
+		const width = ap.channelWidth ?? 20;
 		const margin = medianOf(apMargins[i] ?? []);
-		const snr = COVERAGE_SNR_DB + margin;
-		supplyMbps += apCapacityMbps(snr, ap.channelWidth ?? 20, capacityAssumptions);
+		// `margin` 已相对 20 MHz 灵敏度（= 20 MHz 热噪声底）；宽信道需扣去更高的热噪声底。
+		const noiseDeltaDb = thermalNoiseFloorDbm(width) - RECEIVER_SENSITIVITY_DBM;
+		const snr = margin - noiseDeltaDb;
+		supplyMbps += apCapacityMbps(snr, width, capacityAssumptions);
 	}
-	const edgeSnrDb = COVERAGE_SNR_DB + quantileOf(bestMargins, 0.05);
+	const floorNoiseDeltaDb =
+		thermalNoiseFloorDbm(apState.channelWidth ?? 20) - RECEIVER_SENSITIVITY_DBM;
+	const edgeSnrDb = quantileOf(bestMargins, 0.05) - floorNoiseDeltaDb;
 	const perApCapacityMbps = localAps.length > 0 ? supplyMbps / localAps.length : 0;
 	const traffic =
 		demandMbps > 0 && localAps.length > 0
@@ -746,9 +899,13 @@ export async function updateCoverage(): Promise<void> {
 			: undefined;
 	floorCoverage.set(curFloorId, {
 		coverage: optimizerState.coverage,
+		interference: optimizerState.interference,
+		contention: optimizerState.contention,
+		interferenceMeasured: optimizerState.interferenceMeasured,
+		interferenceKnown: optimizerState.interferenceKnown,
 		samples: cachedSamples.length,
 		devices: Math.round(devices),
 		traffic,
-		basis: coverageBasis(curFloorId)
+		basis
 	});
 }

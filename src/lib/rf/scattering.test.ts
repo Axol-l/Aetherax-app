@@ -55,4 +55,66 @@ describe('single-bounce diffuse scattering', () => {
 		expect(Number.isFinite(level)).toBe(true);
 		expect(level).toBeLessThan(-26);
 	});
+
+	it('blocks diffuse scattering from leaking through the back of a wall', () => {
+		const wall = { ax: 0, ay: 0, bx: 0, by: 10, material: 5 };
+		const through = directivePatternFactor({
+			wall,
+			ap: { x: 5, y: 5 },
+			hit: { x: 0, y: 5 },
+			target: { x: -5, y: 5 }
+		});
+		expect(through).toBe(0);
+		const level = diffuseLevelDb({
+			apRefDb: -26,
+			pathLengthM: 10,
+			d1M: 5,
+			d2M: 5,
+			antennaLossDb: 0,
+			wallLossDb: 0,
+			wall,
+			ap: { x: 5, y: 5 },
+			hit: { x: 0, y: 5 },
+			target: { x: -5, y: 5 },
+			material: 5,
+			band: '5ghz'
+		});
+		expect(level).toBe(-Infinity);
+	});
+
+	it('applies bistatic distance spreading so distant tiles scatter less than close ones', () => {
+		const wall = { ax: 0, ay: 0, bx: 0, by: 10, material: 4 };
+		const near = diffuseLevelDb({
+			apRefDb: -26,
+			pathLengthM: 4,
+			d1M: 2,
+			d2M: 2,
+			antennaLossDb: 0,
+			wallLossDb: 0,
+			wall,
+			ap: { x: 2, y: 5 },
+			hit: { x: 0, y: 5 },
+			target: { x: 2, y: 5 },
+			material: 4,
+			band: '5ghz',
+			areaM2: 1
+		});
+		const far = diffuseLevelDb({
+			apRefDb: -26,
+			pathLengthM: 40,
+			d1M: 20,
+			d2M: 20,
+			antennaLossDb: 0,
+			wallLossDb: 0,
+			wall,
+			ap: { x: 20, y: 5 },
+			hit: { x: 0, y: 5 },
+			target: { x: 20, y: 5 },
+			material: 4,
+			band: '5ghz',
+			areaM2: 1
+		});
+		// Bistatic 1/(d1² d2²) drops faster than 1/(d1+d2)² by an extra 20 dB per 10x distance.
+		expect(near - far).toBeGreaterThan(35);
+	});
 });

@@ -3,11 +3,11 @@
  */
 import { SvelteMap } from 'svelte/reactivity';
 import { apState, wupmForFloor } from './ap-state.svelte.js';
-import { floorState } from './floor-state.svelte.js';
+import { floorState, onFloorRemoved, type Floor } from './floor-state.svelte.js';
 import { isInsideInterior } from './ap-interior.js';
 import { projectMeta } from './project-meta.svelte.js';
 import { isUsablePlanningArea, pointInPlanningArea } from './planning-area.js';
-import { antennaSignature } from '$lib/rf/antenna.js';
+import { maskSignature } from '$canvas/mask-registry.js';
 
 
 
@@ -61,10 +61,16 @@ export const optimizerState = $state({
  */
 export const floorCoverage = new SvelteMap<string, FloorCoverageEntry>();
 
-/**
- * 一个覆盖数字，以及它是在哪份方案上测出来的。
- */
+onFloorRemoved((id) => {
+	floorCoverage.delete(id);
+	if (optimizerState.worstFloor?.id === id) optimizerState.worstFloor = null;
+});
+
 export interface FloorCoverageEntry {
+	interference?: number;
+	contention?: number;
+	interferenceMeasured?: boolean;
+	interferenceKnown?: boolean;
 	coverage: number;
 	samples: number;
 	/** 估算的并发终端数；没有房间密度数据时为 0。 */
@@ -84,63 +90,44 @@ export interface FloorCoverageEntry {
 	basis?: string;
 }
 
-/** 给掩膜对象一个身份编号，供下面的 basis 用。 */
-const maskIds = new WeakMap<object, number>();
-let nextMaskId = 1;
-function maskId(mask: object | null | undefined): string {
-	if (!mask) return '0';
-	let id = maskIds.get(mask);
-	if (id === undefined) {
-		id = nextMaskId++;
-		maskIds.set(mask, id);
-	}
-	return String(id);
+/** Shared graph and coverage inputs. Keep large immutable masks out of JSON. */
+export function floorRfInputs(floor: Floor) {
+	return [
+		floor.id, floor.level, floor.ceilingHeight, floor.floorThickness, floor.floorMaterial,
+		floor.floorplanScale, floor.floorplanOffsetX, floor.floorplanOffsetY, wupmForFloor(floor.id),
+		floor.wallMaterial, floor.wallAttenuation, floor.walls, floor.columns, floor.surfaces,
+		floor.planningArea, floor.roomDensityOverrides,
+		...[floor.wallMask, floor.materialMask, floor.roomTypeMask].map((mask) =>
+			mask && [maskSignature(mask), mask.width, mask.height, mask.originX, mask.originY]
+		)
+	];
 }
 
-/**
- * 某层的覆盖数字是在哪份方案上测出来的
- */
+export function projectRfInputs() {
+	return [
+		projectMeta.coverageThresholdDbm, projectMeta.clientHeight, projectMeta.pathLossScenario,
+		projectMeta.receiverPolarizationAngleDeg, projectMeta.customMaterials, apState.regulatoryDomain,
+		apState.channelWidth
+	];
+}
+
 export function coverageBasis(floorId: string): string {
 	const floor = floorState.floors.find((f) => f.id === floorId);
 	if (!floor) return 'missing';
-	const aps = apState.aps
-		.filter((ap) => ap.floorId === floorId)
-		.map(
-			(ap) =>
-				`${ap.id}:${Math.round(ap.x)},${Math.round(ap.y)}:${ap.power}:` +
-				`${ap.band}:${ap.channelWidth}:${ap.assignedChannel ?? ''}:${ap.mount}:` +
-				`${ap.mountHeightM}:${antennaSignature(ap)}`
-		)
-		.sort()
-		.join('|');
-	const mask = floor.wallMask;
-	return [
-		maskId(mask),
-		mask ? `${mask.width}x${mask.height}@${mask.originX ?? 0},${mask.originY ?? 0}` : 'no-mask',
-		maskId(floor.materialMask),
-		maskId(floor.roomTypeMask),
-		floor.wallMaterial,
-		Math.round(wupmForFloor(floorId) * 100),
-		/*
-		 * 影响这个数字的设置也要算进 basis。
-		 *
-		 * 少了门限这一项时，改门限只重算当前楼层，其余楼层缓存里的数字还是旧门限下量的，
-		 * 切回去时 basis 又对得上、不会被丢弃——同一份工程里两层用了两个门限。
-		 * 客户高度是同一类问题：它改变每个采样点的垂直距离。
-		 * `coverageSoftnessDb` 不改覆盖率读数，但它是同一次评分的一部分；放进来，
-		 * 「这个数字属于哪套设置」就只有一个答案。
-		 */
-		projectMeta.coverageThresholdDbm,
-		Math.round(projectMeta.clientHeight * 100),
-		projectMeta.coverageSoftnessDb,
-		projectMeta.capacityProfile,
-		Math.round(projectMeta.activityFactor * 1000),
-		Math.round(projectMeta.oneStreamShare * 1000),
-		Math.round(projectMeta.twoStreamShare * 1000),
-		Math.round(projectMeta.fourStreamShare * 1000),
-		Math.round(projectMeta.densityScale * 100),
-		aps
-	].join('~');
+	const sources = new Set(apState.aps.map((ap) => ap.floorId));
+	const levels = floorState.floors.filter((f) => sources.has(f.id)).map((f) => f.level);
+	const lo = Math.min(floor.level, ...levels);
+	const hi = Math.max(floor.level, ...levels);
+	const floors = floorState.floors.filter((f) => f.id === floorId || sources.has(f.id));
+	const intermediateSlabs = floorState.floors
+		.filter((f) => f.level > lo && f.level < hi && f.id !== floorId && !sources.has(f.id))
+		.map((f) => [f.id, f.level, f.ceilingHeight, f.floorThickness, f.floorMaterial, maskSignature(f.roomTypeMask)]);
+	return JSON.stringify([
+		floorId, floors.map(floorRfInputs), intermediateSlabs, apState.aps, projectRfInputs(),
+		projectMeta.coverageSoftnessDb, projectMeta.capacityProfile, projectMeta.activityFactor,
+		projectMeta.oneStreamShare, projectMeta.twoStreamShare, projectMeta.fourStreamShare,
+		projectMeta.densityScale
+	]);
 }
 
 /**
@@ -157,7 +144,9 @@ export function scoringSettingsSignature(): string {
 		projectMeta.interferenceWeight,
 		projectMeta.coverageSoftnessDb,
 		projectMeta.coverageFloorPct,
-		projectMeta.pathLossScenario
+		projectMeta.pathLossScenario,
+		projectMeta.receiverPolarizationAngleDeg,
+		JSON.stringify(projectMeta.customMaterials)
 	].join('|');
 }
 

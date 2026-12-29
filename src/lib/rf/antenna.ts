@@ -46,7 +46,7 @@ export const MAX_AIM_DEG = 90;
 export function defaultAntenna(beamwidthDeg: number | null, band: string): AntennaProfile {
 	const fallback = BAND_DEFAULTS[band] ?? BAND_DEFAULTS['5ghz']!;
 	return {
-		beamwidthDeg: beamwidthDeg ?? fallback.beamwidthDeg,
+		beamwidthDeg: beamwidthDeg !== null && Number.isFinite(beamwidthDeg) ? beamwidthDeg : fallback.beamwidthDeg,
 		aimDeg: 0,
 		floorDb: fallback.floorDb
 	};
@@ -65,7 +65,7 @@ export function antennaProfileForMount(input: {
 }): AntennaProfile {
 	const base = defaultAntenna(input.beamwidthDeg ?? null, input.band);
 	const profile: AntennaProfile = {
-		beamwidthDeg: input.beamwidthDeg ?? base.beamwidthDeg,
+		beamwidthDeg: base.beamwidthDeg,
 		aimDeg: input.aimDeg ?? 0,
 		floorDb: base.floorDb
 	};
@@ -95,7 +95,7 @@ export function antennaFloorDb(band: string): number {
  */
 export function elevationGainDb(angleBelowHorizonDeg: number, profile: AntennaProfile): number {
 	/* 180° 波束宽度表示“没有垂直方向图”，返回 0；该值无法由下方曲线得到。 */
-	if (profile.beamwidthDeg >= MAX_BEAMWIDTH_DEG) return 0;
+	if (!Number.isFinite(profile.beamwidthDeg) || profile.beamwidthDeg >= MAX_BEAMWIDTH_DEG) return 0;
 	// 0 会让半功率角落在峰值处，等于没有波束。
 	const half = Math.max(1, profile.beamwidthDeg / 2);
 	const offset = Math.abs(angleBelowHorizonDeg - profile.aimDeg);
@@ -163,7 +163,7 @@ export function bearingDeg(dx: number, dy: number): number {
  */
 export function azimuthGainDb(bearing: number, profile: AntennaProfile): number {
 	const beamwidth = profile.horizontalBeamwidthDeg ?? profile.azBeamwidthDeg;
-	if (beamwidth === undefined || beamwidth >= 360) return 0;
+	if (beamwidth === undefined || !Number.isFinite(beamwidth) || beamwidth >= 360) return 0;
 	const half = Math.max(1, beamwidth / 2);
 	const back = Math.max(3, profile.frontToBackDb ?? 20);
 	const offset = Math.abs(wrap180(bearing - (profile.facingDeg ?? 0)));
@@ -196,7 +196,7 @@ export function antennaRayLossDb(
 ): number {
 	return (
 		antennaLossDb(profile, vertical, Math.hypot(dx, dy)) +
-		azimuthLossDb(bearingDeg(dx, dy), profile)
+		(dx === 0 && dy === 0 ? 0 : azimuthLossDb(bearingDeg(dx, dy), profile))
 	);
 }
 

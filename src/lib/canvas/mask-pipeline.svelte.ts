@@ -34,22 +34,25 @@ function alignRoomTypes(
 	originX: number,
 	originY: number
 ): Uint8Array {
-	const sx = source.originX ?? 0;
-	const sy = source.originY ?? 0;
+	// 对齐拖拽可能产生小数原点，必须取整为像素坐标，否则浮点索引会把整层房间类型清零。
+	const sx = Math.round(source.originX ?? 0);
+	const sy = Math.round(source.originY ?? 0);
+	const ox = Math.round(originX);
+	const oy = Math.round(originY);
 	if (
 		source.width === width &&
 		source.height === height &&
-		sx === originX &&
-		sy === originY
+		sx === ox &&
+		sy === oy
 	) {
-		return data;
+		return new Uint8Array(data);
 	}
 	const out = new Uint8Array(width * height);
 	for (let y = 0; y < height; y++) {
-		const srow = y + originY - sy;
+		const srow = y + oy - sy;
 		if (srow < 0 || srow >= source.height) continue;
 		for (let x = 0; x < width; x++) {
-			const scol = x + originX - sx;
+			const scol = x + ox - sx;
 			if (scol < 0 || scol >= source.width) continue;
 			out[y * width + x] = data[srow * source.width + scol]!;
 		}
@@ -314,24 +317,35 @@ export class MaskPipeline {
 			return;
 		}
 
+		const syncVersion = this.version;
+		const syncFloorId = floorState.currentFloorId;
+		const ox = Math.round(mask.originX ?? 0);
+		const oy = Math.round(mask.originY ?? 0);
 		decodeMaterialMask(roomTypeMask.dataUrl, roomTypeMask.width, roomTypeMask.height).then(
 			(decodedTypes) => {
-				// 已过期：解码期间有更新的掩码到达。
-				if (wallState.roomTypeMask?.dataUrl !== roomTypeMask.dataUrl) return;
+				// 已过期：解码期间发生了切换楼层、重解墙体或新的房间类型掩码到达。
+				if (
+					this.version !== syncVersion ||
+					floorState.currentFloorId !== syncFloorId ||
+					wallState.wallMask !== mask ||
+					wallState.roomTypeMask?.dataUrl !== roomTypeMask.dataUrl
+				) {
+					return;
+				}
 				const roomTypeData = alignRoomTypes(
 					decodedTypes,
 					roomTypeMask,
 					mask.width,
 					mask.height,
-					mask.originX ?? 0,
-					mask.originY ?? 0
+					ox,
+					oy
 				);
 				this.roomTypeData = roomTypeData;
 				roomLabelsLayer.roomTypeData = roomTypeData;
 				roomLabelsLayer.maskWidth = mask.width;
 				roomLabelsLayer.maskHeight = mask.height;
-				roomLabelsLayer.originX = mask.originX ?? 0;
-				roomLabelsLayer.originY = mask.originY ?? 0;
+				roomLabelsLayer.originX = ox;
+				roomLabelsLayer.originY = oy;
 				roomLabelsLayer.roomLabels = this.roomLabels;
 				roomLabelsLayer.densityOverrides = currentFloor().roomDensityOverrides;
 				roomLabelsLayer.customLabels = currentFloor().roomCustomLabels ?? {};
@@ -358,14 +372,23 @@ export class MaskPipeline {
 			);
 		}
 
+		const prevWidth = this.labelWidth;
+		const prevHeight = this.labelHeight;
+		const prevOriginX = this.originX;
+		const prevOriginY = this.originY;
+
+		// 递增版本使任何在途的旧异步解码丢弃结果，避免覆盖刚发布的新墙体。
+		this.version++;
 		this.apply(mat);
 
 		const wallUrl = encodeMask(data, width, height);
 		const materialUrl = materialData ? encodeMaterialMask(materialData, width, height) : null;
 
-		// 更新 URL 并预设解码键，使异步解码 effect 跳过已在屏幕上的重复解码。
+		// 更新 URL 并预设解码键（含原点），使异步解码 effect 跳过已在屏幕上的重复解码。
 		wallState.wallMask = { dataUrl: wallUrl, width, height, originX, originY };
 		this.wallUrl = wallUrl;
+		this.keyOriginX = originX;
+		this.keyOriginY = originY;
 		if (materialUrl) {
 			wallState.materialMask = { dataUrl: materialUrl, width, height, originX, originY };
 			this.materialUrl = materialUrl;
@@ -385,11 +408,39 @@ export class MaskPipeline {
 		});
 		this.interior = domain.interior;
 		this.roomLabels = { labels: domain.labels, regionCount: domain.regionCount };
+		this.labelWidth = width;
+		this.labelHeight = height;
 
-		// 掩码尺寸变化时，房间类型数据可能需要重新调整
-		if (this.roomTypeData && this.roomTypeData.length !== width * height) {
-			this.roomTypeData = null;
-			wallState.roomTypeMask = null;
+		// 掩码范围变化时，把已有房间类型数据按世界坐标对齐到新掩码，而不是整层丢弃。
+		if (
+			this.roomTypeData &&
+			(this.roomTypeData.length !== width * height ||
+				prevOriginX !== originX ||
+				prevOriginY !== originY)
+		) {
+			if (prevWidth > 0 && prevHeight > 0 && this.roomTypeData.length === prevWidth * prevHeight) {
+				const aligned = alignRoomTypes(
+					this.roomTypeData,
+					{
+						width: prevWidth,
+						height: prevHeight,
+						originX: prevOriginX,
+						originY: prevOriginY
+					},
+					width,
+					height,
+					originX,
+					originY
+				);
+				this.roomTypeData = aligned;
+				const rtUrl = encodeMaterialMask(aligned, width, height);
+				wallState.roomTypeMask = { dataUrl: rtUrl, width, height, originX, originY };
+				this.roomTypeUrl = rtUrl;
+			} else {
+				this.roomTypeData = null;
+				wallState.roomTypeMask = null;
+				this.roomTypeUrl = null;
+			}
 		}
 
 		const { roomLabelsLayer } = this.host.layers();

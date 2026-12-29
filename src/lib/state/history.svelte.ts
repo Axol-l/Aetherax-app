@@ -1,5 +1,10 @@
-import { apState } from './ap-state.svelte.js';
-import { floorState } from './floor-state.svelte.js';
+import { releasePlanUrls, restorePlanUrls, snapshotPlanBlobs } from './floorplan-urls.js';
+import { appState } from './app.svelte.js';
+import { canvasState } from './canvas.svelte.js';
+import { projectMeta } from './project-meta.svelte.js';
+import { scheduleSave } from './persistence.svelte.js';
+import { apState, syncApNumbering } from './ap-state.svelte.js';
+import { floorState, currentFloor } from './floor-state.svelte.js';
 import type { AccessPoint } from './ap-state.svelte.js';
 import type { Floor } from './floor-state.svelte.js';
 
@@ -9,6 +14,8 @@ const MAX_HISTORY = 50;
  * 还原一个项目所需的快照内容
  */
 interface Snapshot {
+	planBlobs: Map<string, Blob>;
+	customMaterials: typeof projectMeta.customMaterials;
 	aps: AccessPoint[];
 	floors: Floor[];
 	currentFloorId: string;
@@ -34,6 +41,8 @@ function cloneValue<T>(value: T): T {
 
 function takeSnapshot(): Snapshot {
 	return {
+		planBlobs: snapshotPlanBlobs(),
+		customMaterials: cloneValue(projectMeta.customMaterials),
 		aps: cloneValue(apState.aps),
 		floors: cloneValue(floorState.floors),
 		currentFloorId: floorState.currentFloorId
@@ -42,8 +51,22 @@ function takeSnapshot(): Snapshot {
 
 function applySnapshot(snap: Snapshot): void {
 	apState.aps = snap.aps;
+	restorePlanUrls(snap.floors, snap.planBlobs);
+	releasePlanUrls(floorState.floors, snap.floors);
 	floorState.floors = snap.floors;
 	floorState.currentFloorId = snap.currentFloorId;
+	projectMeta.customMaterials = snap.customMaterials;
+	syncApNumbering();
+
+	const ids = new Set(snap.aps.map((ap) => ap.id));
+	canvasState.selectedApIds = canvasState.selectedApIds.filter((id) => ids.has(id));
+	if (canvasState.hoveredApId && !ids.has(canvasState.hoveredApId)) canvasState.hoveredApId = null;
+	const floor = currentFloor();
+	if (!floor?.walls?.some((w) => w.id === appState.wallVectorSelected)) appState.wallVectorSelected = null;
+	if (!floor?.columns?.some((c) => c.id === appState.wallColumnSelected)) appState.wallColumnSelected = null;
+	if (!floor?.surfaces?.some((s) => s.id === appState.surfaceSelected)) appState.surfaceSelected = null;
+	if (!floor?.notes?.some((n) => n.id === appState.noteSelectedId)) appState.noteSelectedId = null;
+	scheduleSave();
 }
 
 export function pushState(): void {

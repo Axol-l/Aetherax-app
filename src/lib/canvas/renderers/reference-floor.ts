@@ -58,15 +58,17 @@ export class ReferenceFloorLayer implements Layer {
 		this.planY = offsetY;
 		if (this.planImage?.src !== url) {
 			const img = new Image();
+			this.planW = this.planH = 0;
 			img.onload = () => {
+				if (this.planImage !== img || !img.complete || img.naturalWidth <= 0) return;
 				const natW = img.naturalWidth || 1;
 				const natH = img.naturalHeight || 1;
 				this.planW = TARGET_WIDTH;
 				this.planH = (natH / natW) * TARGET_WIDTH;
 				this.onLoad?.();
 			};
-			img.src = url;
 			this.planImage = img;
+			img.src = url;
 		}
 	}
 
@@ -83,9 +85,11 @@ export class ReferenceFloorLayer implements Layer {
 		this.maskY = originY;
 		if (this.maskImage?.src !== url) {
 			const img = new Image();
-			img.onload = () => this.onLoad?.();
-			img.src = url;
+			img.onload = () => {
+				if (this.maskImage === img && img.complete && img.naturalWidth > 0) this.onLoad?.();
+			};
 			this.maskImage = img;
+			img.src = url;
 		}
 	}
 
@@ -97,7 +101,7 @@ export class ReferenceFloorLayer implements Layer {
 		ctx.save();
 		ctx.transform(a, b, c, d, e, f);
 		ctx.globalAlpha = this.opacity;
-		if (this.planImage && this.planW > 0) {
+		if (this.planImage?.complete && this.planImage.naturalWidth > 0 && this.planW > 0) {
 			ctx.drawImage(
 				this.planImage,
 				this.planX * this.scale + this.compensateX,
@@ -106,7 +110,7 @@ export class ReferenceFloorLayer implements Layer {
 				this.planH * this.scale
 			);
 		}
-		if (this.maskImage) {
+		if (this.maskImage?.complete && this.maskImage.naturalWidth > 0) {
 			ctx.drawImage(
 				this.maskImage,
 				this.maskX * this.scale + this.compensateX,

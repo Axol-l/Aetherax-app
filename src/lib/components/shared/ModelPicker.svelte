@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { slide } from 'svelte/transition';
 	import { motionDuration } from '$lib/motion.js';
-	import { searchModels, getModelsByVendor, type ApModel } from '$lib/data/ap-models.js';
+	import { searchModels, type ApModel } from '$lib/data/ap-models.js';
 	import { t } from '$state/i18n.svelte';
 
 	let {
@@ -18,7 +18,7 @@
 	/** Matches the trigger's `aria-controls` to the listbox it opens. */
 	const listboxId = $props.id();
 
-	let currentLabel = $derived(() => {
+	let currentLabel = $derived.by(() => {
 		if (!value) return 'Custom';
 		const results = searchModels(value);
 		const match = results.find((m) => m.id === value);
@@ -50,6 +50,8 @@
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape') {
+			e.preventDefault();
+			e.stopPropagation();
 			open = false;
 			query = '';
 		}
@@ -67,7 +69,7 @@
 		aria-haspopup="listbox"
 		aria-controls={listboxId}
 	>
-		<span class="trigger-label">{currentLabel()}</span>
+		<span class="trigger-label">{currentLabel}</span>
 		<svg class="trigger-chevron" class:open width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
 			<path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
 		</svg>
@@ -77,14 +79,24 @@
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div class="backdrop" onclick={() => { open = false; }}></div>
 		<div class="dropdown" id={listboxId} transition:slide={{ duration: motionDuration(160) }}>
-			<!-- Stop keyboard propagation so Backspace/Delete don't trigger AP deletion -->
+			<!-- Stop keyboard propagation so Backspace/Delete don't trigger AP deletion,
+			     but still allow Escape to close the picker. -->
 			<input
 				bind:this={inputEl}
 				class="search"
 				type="text"
 				placeholder={t('Search models...')}
 				bind:value={query}
-				onkeydown={(e) => e.stopPropagation()}
+				onkeydown={(e) => {
+					if (e.key === 'Escape') {
+						e.preventDefault();
+						e.stopPropagation();
+						open = false;
+						query = '';
+						return;
+					}
+					e.stopPropagation();
+				}}
 			/>
 			<div class="results">
 				{#each [...filteredByVendor.entries()] as [vendor, models]}

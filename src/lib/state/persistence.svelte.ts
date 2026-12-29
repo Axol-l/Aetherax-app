@@ -54,6 +54,13 @@ const encodedUnderlays = new Map<string, string>();
  * 关页面前只要两者之一为真，就值得补写一次。
  */
 let savePending = false;
+/** 每次排入新保存时递增，防止异步写盘结束时清掉写入期间新增的未落盘编辑。 */
+let saveRevision = 0;
+
+/** 切换/导入新工程后重置底图编码缓存，确保导入的 data URL 会被写入存储。 */
+export function resetEncodedUnderlays(): void {
+	encodedUnderlays.clear();
+}
 
 /**
  * 把旧前缀下的所有键复制到新前缀，只做一次。
@@ -93,7 +100,7 @@ export const persistenceState = $state({ lastSaved: null as Date | null });
  *
  * 文档本身由 `project-document.ts` 组装，文件导入导出走的也是它；这个函数只管写到哪、写不了怎么提示。
  */
-async function saveToStorage(): Promise<void> {
+async function saveToStorage(): Promise<boolean> {
 	/*
 	 * 定时器已经触发，说明没有待处理的东西了。
 	 *
@@ -104,6 +111,7 @@ async function saveToStorage(): Promise<void> {
 	if (saveTimeout) clearTimeout(saveTimeout);
 	saveTimeout = null;
 
+	const revisionAtStart = saveRevision;
 	const store = await ensureStore();
 	try {
 		const started = performance.now();
@@ -125,35 +133,64 @@ async function saveToStorage(): Promise<void> {
 
 		debug(`[save] written in ${Math.round(performance.now() - started)} ms`);
 		persistenceState.lastSaved = new Date();
-		savePending = false;
+		if (saveRevision === revisionAtStart) savePending = false;
 		// 后面有一次保存成功了，就把警告清掉：之前是存储满了，现在已经不是。
 		appState.storageNotice = null;
+		return true;
 	} catch {
 		appState.storageNotice = t(
 			'The project could not be saved: the browser storage is full or unavailable. Export it to a file (File → Export JSON), then remove a floorplan or a floor to make room.'
 		);
+		return false;
 	}
 }
 
 /**
- * 把还没落盘的底板图都写进去。
+ * 把还没落盘的底板图都写进去，并清理已经不再属于任何楼层的孤儿底图键。
  *
- * 图片进来时是 `blob:` URL，要存必须转成 data URL。只看还拿着 blob 的楼层，
- * 而且每张图只编码一次（见 `encodedUnderlays`）。
+ * `blob:` URL 转成 data URL 落盘；`data:` URL（JSON 导入、复制楼层或撤销恢复的楼层）直接落盘。
+ * 每张图按 `(floorId, url)` 只写一次（见 `encodedUnderlays`）。
  */
 async function writeUnderlays(store: KeyValueStore): Promise<void> {
 	const writes: Array<Promise<void>> = [];
+	const activeKeys = new Set<string>();
+
 	for (const floor of floorState.floors) {
 		const url = floor.floorplanUrl;
-		if (!url || !url.startsWith('blob:')) continue;
+		const key = floorplanKey(floor.id);
+		if (!url) {
+			encodedUnderlays.delete(floor.id);
+			continue;
+		}
+		activeKeys.add(key);
 		if (encodedUnderlays.get(floor.id) === url) continue;
-		writes.push(
-			encodeUnderlay(url).then(async (dataUrl) => {
-				await store.write(floorplanKey(floor.id), dataUrl);
-				encodedUnderlays.set(floor.id, url);
-			})
-		);
+		if (url.startsWith('data:')) {
+			writes.push(
+				store.write(key, url).then(() => {
+					encodedUnderlays.set(floor.id, url);
+				})
+			);
+		} else if (url.startsWith('blob:')) {
+			writes.push(
+				encodeUnderlay(url).then(async (dataUrl) => {
+					await store.write(key, dataUrl);
+					encodedUnderlays.set(floor.id, url);
+				})
+			);
+		}
 	}
+
+	// 清理已删除楼层、已移除底图或导入新工程后残留的旧底图键，释放配额。
+	const existingKeys = await store.keys();
+	for (const key of existingKeys) {
+		if (
+			(key === FLOORPLAN_KEY || key.startsWith(`${FLOORPLAN_KEY}:`)) &&
+			!activeKeys.has(key)
+		) {
+			writes.push(store.remove(key));
+		}
+	}
+
 	await Promise.all(writes);
 }
 
@@ -261,8 +298,7 @@ export async function restoreFromStorage(): Promise<boolean> {
 
 		const doc = migrate(parsed);
 		if (!doc) {
-			await store.remove(STORAGE_KEY);
-			await store.remove(FLOORPLAN_KEY);
+			await clearSavedState();
 			return false;
 		}
 
@@ -271,13 +307,17 @@ export async function restoreFromStorage(): Promise<boolean> {
 		 * 这样图是跟着楼层一起到位的，不用事后打补丁。
 		 * 旧版那个单键是 v2 格式的，留给仅存的那个还用它的工程。
 		 */
+		encodedUnderlays.clear();
 		for (const floor of doc.floors) {
 			const perFloor = await store.read(floorplanKey(floor.id));
-			if (perFloor) floor.floorplanImage = perFloor;
+			if (perFloor) {
+				floor.floorplanImage = perFloor;
+				encodedUnderlays.set(floor.id, perFloor);
+			}
 		}
 		if (!doc.floors[0]!.floorplanImage) {
 			const legacyFloorplan = await store.read(FLOORPLAN_KEY);
-			if (legacyFloorplan) doc.floors[0]!.floorplanImage = legacyFloorplan;
+			if (legacyFloorplan) floorImageFromLegacy(doc.floors[0]!, legacyFloorplan);
 		}
 
 		// 撤销历史由 `applyDocument` 清掉，所有加载都会走那道门——见那里的说明。
@@ -295,6 +335,12 @@ export async function restoreFromStorage(): Promise<boolean> {
  * 楼层已从 `floorState.floors` 移除，它的图还占着几 MB 配额，而再没有代码会去删它。
  */
 export async function clearSavedState(): Promise<void> {
+	if (saveTimeout) {
+		clearTimeout(saveTimeout);
+		saveTimeout = null;
+	}
+	savePending = false;
+	saveRevision++;
 	const store = await ensureStore();
 	for (const key of await store.keys()) {
 		if (key === STORAGE_KEY || key === FLOORPLAN_KEY || key.startsWith(`${FLOORPLAN_KEY}:`)) {
@@ -303,6 +349,11 @@ export async function clearSavedState(): Promise<void> {
 	}
 	encodedUnderlays.clear();
 	persistenceState.lastSaved = null;
+}
+
+function floorImageFromLegacy(floor: { floorplanImage?: string }, image: string): void {
+	floor.floorplanImage = image;
+	// 旧单键底图不记入 encodedUnderlays，这样下次保存会顺带迁到 per-floor 键。
 }
 
 /**
@@ -337,11 +388,13 @@ onFloorRemoved((floorId) => void forgetFloorplan(floorId));
  */
 export async function saveNow(): Promise<void> {
 	savePending = true;
+	saveRevision++;
 	if (saveTimeout) {
 		clearTimeout(saveTimeout);
 		saveTimeout = null;
 	}
-	await saveToStorage();
+	const saved = await saveToStorage();
+	if (!saved) return;
 	appState.savedNotice = t('Project saved');
 	if (savedNoticeTimer) clearTimeout(savedNoticeTimer);
 	savedNoticeTimer = setTimeout(() => {
@@ -361,6 +414,7 @@ let savedNoticeTimer: ReturnType<typeof setTimeout> | null = null;
  */
 export function scheduleSave(keep = false): void {
 	savePending = true;
+	saveRevision++;
 	if (keep && saveTimeout) return;
 	if (saveTimeout) clearTimeout(saveTimeout);
 	// `saveToStorage` 自己打开存储、自己报错；防抖只负责决定「什么时候」。

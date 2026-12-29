@@ -67,18 +67,21 @@ describe('overlapFraction', () => {
 		// 2.4 GHz channels are 5 MHz apart with 20 MHz width: 1 and 4 share 5 MHz.
 		expect(overlapFraction(ch24(1), ch24(4), 20, 20)).toBeCloseTo(0.25, 6);
 		expect(overlapFraction(ch24(1), ch24(2), 20, 20)).toBeCloseTo(0.75, 6);
-		// 5 GHz channels are 20 MHz apart: two 80 MHz channels 20 MHz apart share 60.
-		expect(overlapFraction(ch5(36), ch5(40), 80, 80)).toBeCloseTo(0.75, 6);
-		expect(overlapFraction(ch5(36), ch5(44), 80, 80)).toBeCloseTo(0.5, 6);
-		expect(overlapFraction(ch5(36), ch5(48), 80, 80)).toBeCloseTo(0.25, 6);
+	});
+
+	it('uses one centre for all primaries of a bonded group', () => {
+		for (const primary of [40, 44, 48]) {
+			expect(overlapFraction(ch5(36), ch5(primary), 80, 80)).toBe(1);
+		}
+		expect(overlapFraction(ch5(48), ch5(52), 80, 80)).toBe(0);
+		expect(overlapFraction(ch6(5), ch6(13), 80, 80)).toBe(1);
 	});
 
 	it('divides by the narrower width, so a narrow channel inside a wide one is 1', () => {
 		// A 20 MHz channel centred inside an 80 MHz one shares all 20 of its own MHz.
 		expect(overlapFraction(ch5(40), ch5(36), 20, 80)).toBe(1);
 		expect(overlapFraction(ch5(36), ch5(40), 80, 20)).toBe(1);
-		// Two 40 MHz channels 20 MHz apart share 20 of their 40.
-		expect(overlapFraction(ch5(36), ch5(40), 40, 40)).toBeCloseTo(0.5, 6);
+		expect(overlapFraction(ch5(36), ch5(40), 40, 40)).toBe(1);
 	});
 
 	it('can be 0 where channelsInterfere says yes: the graph is the stricter rule', () => {

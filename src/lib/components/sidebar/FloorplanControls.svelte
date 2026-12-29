@@ -1,8 +1,11 @@
 <script lang="ts">
 	import { debug } from '$lib/log.js';
-import { wallState } from '$state/wall-state.svelte.js';
+	import { createPlanUrl, replacePlanUrl } from '$state/floorplan-urls.js';
+	import { isFloorplanFile } from '$canvas/import-floorplan.js';
+	import { floorCoverage } from '$state/optimizer-state.svelte.js';
+	import { wallState } from '$state/wall-state.svelte.js';
 	import { floorplanState } from '$state/floorplan-state.svelte.js';
-	import { apState, getEffectiveWupm } from '$state/ap-state.svelte.js';
+	import { apState, clearFloorAps, getEffectiveWupm } from '$state/ap-state.svelte.js';
 	import {
 		floorState,
 		switchFloor,
@@ -12,7 +15,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 		translateFloor
 	} from '$state/floor-state.svelte.js';
 	import { setFloorScale } from '$state/floor-scale.js';
-	import { FLOOR_MATERIALS } from '$canvas/floor-materials.js';
+	import { FLOOR_MATERIALS, type FloorMaterialId } from '$canvas/floor-materials.js';
 	import Select from '$components/shared/Select.svelte';
 	import ConfirmDialog from '$components/dialogs/ConfirmDialog.svelte';
 	import CopyFloorLayoutDialog from '$components/dialogs/CopyFloorLayoutDialog.svelte';
@@ -25,7 +28,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 	import { sidebarCards } from '$state/sidebar-cards.svelte';
 	import { wupmFromSegment } from '$state/calibrate.js';
 	import { forgetInterior } from '$state/ap-interior.js';
-	import { getFloorMask } from '$state/floor-mask.js';
+	import { getFloorMask, invalidateSolverMaskCache } from '$state/floor-mask.js';
 	import { compareWallModels, type WallModelComparison } from '$lib/rf/wall-model-compare.js';
 	import { rasterRayLossDb } from '$lib/rf/raster-ray.js';
 	import type { WallMaterialId } from '$lib/domain/materials.js';
@@ -116,6 +119,9 @@ import { wallState } from '$state/wall-state.svelte.js';
 	const unitSystem = $derived(floorplanState.unitSystem);
 	/** The area unit, for the sample plans' own areas in their labels. */
 	const areaUnit = $derived(areaUnitFor(unitSystem));
+	function formatArea(sqm: number): string {
+		return displayArea(sqm, areaUnit).text + (areaUnit === 'sqft' ? ' ft²' : ' m²');
+	}
 
 	/** The stated real length of the line the user measured, in the toolbar's unit. */
 	let measureInput = $state('');
@@ -146,7 +152,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 	const sampleOptions = $derived(
 		sampleFloorplans.map((sample) => ({
 			...sample,
-			label: `${sample.name} (${displayArea(sample.areaSqm, areaUnit).text} ${areaUnit})`
+			label: `${sample.name} (${formatArea(sample.areaSqm)})`
 		}))
 	);
 
@@ -191,10 +197,14 @@ import { wallState } from '$state/wall-state.svelte.js';
 		return mask;
 	}
 
+	let detectGeneration = 0;
+
 	/**
 	 * Load a plan, detect its boundary and its walls.
 	 */
 	async function runBoundaryDetection(url: string, isSvg = false) {
+		const targetFloorId = floorState.currentFloorId;
+		const gen = ++detectGeneration;
 		detecting = true;
 		detectedWorldArea = null;
 		floorplanState.calibration = null;
@@ -203,22 +213,25 @@ import { wallState } from '$state/wall-state.svelte.js';
 
 		try {
 			const detection = await detectFloorplanMasks(url, FLOORPLAN_TARGET_WIDTH);
+			if (gen !== detectGeneration || floorplanState.floorplanUrl !== url || floorState.currentFloorId !== targetFloorId) return;
 
 			// Boundary detection for area calculation
-			const result = detectBoundary(detection.image);
-			if (result && result.polygon.length >= 3) {
-				const cleanScaleFactor = FLOORPLAN_TARGET_WIDTH / detection.image.naturalWidth;
-				const off = underlayOffset();
-				const worldPolygon = result.polygon.map((p) => ({
-					x: p.x * cleanScaleFactor + off.x,
-					y: p.y * cleanScaleFactor + off.y
-				}));
-				floorplanState.floorplanBoundary = worldPolygon;
+			if (detection.image.naturalWidth > 0 && detection.image.naturalHeight > 0) {
+				const result = detectBoundary(detection.image);
+				if (result && result.polygon.length >= 3) {
+					const cleanScaleFactor = FLOORPLAN_TARGET_WIDTH / detection.image.naturalWidth;
+					const off = underlayOffset();
+					const worldPolygon = result.polygon.map((p) => ({
+						x: p.x * cleanScaleFactor + off.x,
+						y: p.y * cleanScaleFactor + off.y
+					}));
+					floorplanState.floorplanBoundary = worldPolygon;
 
-				// Use the actual pixel area from boundary detection, scaled to world coords.
-				// Morphological close ensures door gaps don't leak flood fill but area
-				// isn't inflated by the dilation step.
-				detectedWorldArea = result.areaPx * cleanScaleFactor * cleanScaleFactor;
+					// Use the actual pixel area from boundary detection, scaled to world coords.
+					// Morphological close ensures door gaps don't leak flood fill but area
+					// isn't inflated by the dilation step.
+					detectedWorldArea = result.areaPx * cleanScaleFactor * cleanScaleFactor;
+				}
 			}
 
 			if (detection.wallMask) {
@@ -230,13 +243,14 @@ import { wallState } from '$state/wall-state.svelte.js';
 				// The same trace the import and Re-detect use: a mask alone leaves the floor
 				// with no segments, and segments are what the drawing shows.
 				const floor = currentFloor();
-				if (floor) {
+				if (floor && floor.id === targetFloorId) {
 					floor.walls = [];
 					floor.columns = [];
 					// Exact geometry from the drawing first; the mask is traced only when the
 					// elements were all curves, because that is the case a trace is for.
 					const written = setFloorWallsFromSegments(floor.id, detection.segments ?? []);
 					if (written === 0) await traceFloorWalls(floor.id);
+					if (gen !== detectGeneration || floorplanState.floorplanUrl !== url || floorState.currentFloorId !== targetFloorId) return;
 				}
 				scheduleSave();
 			}
@@ -253,8 +267,9 @@ import { wallState } from '$state/wall-state.svelte.js';
 			wallState.rasterReason = detection.rasterReason;
 		} catch (e) {
 			console.warn('Detection failed:', e);
+		} finally {
+			if (gen === detectGeneration) detecting = false;
 		}
-		detecting = false;
 	}
 
 	/**
@@ -263,6 +278,8 @@ import { wallState } from '$state/wall-state.svelte.js';
 	async function redetectWalls(forceRaster = false) {
 		const url = floorplanState.floorplanUrl;
 		if (!url || detecting) return;
+		const targetFloorId = floorState.currentFloorId;
+		const gen = ++detectGeneration;
 		detecting = true;
 		try {
 			const detection = await detectFloorplanMasks(url, FLOORPLAN_TARGET_WIDTH, {
@@ -273,6 +290,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 				// difference between importing an SVG and pressing this button on it.
 				assumeVector: !forceRaster && floorplanState.sourceIsVector
 			});
+			if (gen !== detectGeneration || floorplanState.floorplanUrl !== url || floorState.currentFloorId !== targetFloorId) return;
 			if (detection.wallMask) {
 				wallState.wallMask = anchorToUnderlay(detection.wallMask);
 				wallState.materialMask = detection.materialMask
@@ -293,7 +311,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 				 * Trace the detected mask into segments.
 				 */
 				const floor = currentFloor();
-				if (floor) {
+				if (floor && floor.id === targetFloorId) {
 					// The trace reads the floor's current mask, so the old segments have to go first
 					// (a floor with segments derives its mask from them, not from the detection).
 					floor.walls = [];
@@ -301,14 +319,16 @@ import { wallState } from '$state/wall-state.svelte.js';
 					// Re-detect on a drawing with real geometry: read it, do not trace it.
 					const written = setFloorWallsFromSegments(floor.id, detection.segments ?? []);
 					if (written === 0) await traceWallsFromMaskOnFloor();
+					if (gen !== detectGeneration || floorplanState.floorplanUrl !== url || floorState.currentFloorId !== targetFloorId) return;
 					debug(`[detect] ${floor.walls?.length ?? 0} segments`);
 				}
 				scheduleSave();
 			}
 		} catch (e) {
 			console.warn('Wall detection failed:', e);
+		} finally {
+			if (gen === detectGeneration) detecting = false;
 		}
-		detecting = false;
 	}
 
 	/**
@@ -436,32 +456,39 @@ import { wallState } from '$state/wall-state.svelte.js';
 		if (floor && (floor.walls ?? []).length === 0 && wallState.wallMask) {
 			await traceWallsFromMaskOnFloor();
 		}
+		appState.columnDraft = null;
 		appState.wallVectorMode = true;
 	}
 
+	let sampleRequest = 0;
+
 	async function loadSample(url: string, knownAreaSqm?: number) {
-		pushState();
+		const request = ++sampleRequest;
+		const target = currentFloor();
+		const previous = target.floorplanUrl;
 		floorplanState.importNotice = null;
 		try {
 			const response = await fetch(url);
+			if (!response.ok) throw new Error(response.statusText);
 			const blob = await response.blob();
-			const blobUrl = URL.createObjectURL(blob);
-			floorplanState.floorplanUrl = blobUrl;
+			if (request !== sampleRequest || currentFloor() !== target || target.floorplanUrl !== previous) return;
+			pushState();
+			const blobUrl = createPlanUrl(blob);
+			replacePlanUrl(target, blobUrl, floorState.floors);
 			await runBoundaryDetection(blobUrl, url.endsWith('.svg'));
-
-			// Auto-calibrate the bundled samples: their labels state a real area in square
-			// metres, so the scale follows without asking the user to measure a line.
+			if (currentFloor() !== target || target.floorplanUrl !== blobUrl) return;
 			if (knownAreaSqm && detectedWorldArea && detectedWorldArea > 0) {
 				applyScale(Math.sqrt(detectedWorldArea / knownAreaSqm));
 			}
 		} catch {
-			// Failed to load sample
+			if (request === sampleRequest && currentFloor() === target) {
+				floorplanState.importNotice = 'Could not load the sample floorplan.';
+			}
 		}
 	}
 
 	function handleFile(file: File) {
-		const validTypes = ['image/png', 'image/jpeg', 'image/svg+xml'];
-		if (!validTypes.includes(file.type)) {
+		if (!isFloorplanFile(file)) {
 			// Mirrors `importFloorplanFile`, which the canvas drop target uses. A PDF is
 			// the format a real floorplan most often arrives in, and doing nothing at all
 			// is indistinguishable from the app being broken.
@@ -473,8 +500,9 @@ import { wallState } from '$state/wall-state.svelte.js';
 		}
 		floorplanState.importNotice = null;
 		pushState();
-		const blobUrl = URL.createObjectURL(file);
-		floorplanState.floorplanUrl = blobUrl;
+		sampleRequest++;
+		const blobUrl = createPlanUrl(file);
+		replacePlanUrl(currentFloor(), blobUrl, floorState.floors);
 		runBoundaryDetection(blobUrl, file.type === 'image/svg+xml');
 	}
 
@@ -513,7 +541,20 @@ import { wallState } from '$state/wall-state.svelte.js';
 		const floorId = floorState.currentFloorId;
 		const floor = currentFloor();
 		if (!floor) return;
-		floorplanState.floorplanUrl = null;
+		sampleRequest++;
+		detectGeneration++;
+		detecting = false;
+		replacePlanUrl(floor, null, floorState.floors);
+		floorplanState.sourceIsVector = false;
+		wallState.vectorReview = null;
+		wallState.rasterReason = null;
+		appState.wallVectorDraft = null;
+		appState.columnDraft = null;
+		appState.wallVectorSelected = null;
+		appState.wallColumnSelected = null;
+		forgetInterior(floorId);
+		invalidateSolverMaskCache();
+		floorCoverage.delete(floorId);
 		floorplanState.floorplanBoundary = null;
 		floorplanState.calibration = null;
 		floor.floorplanOffsetX = 0;
@@ -532,7 +573,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 		floor.columns = [];
 		floor.roomDensityOverrides = {};
 		floor.roomCustomLabels = {};
-		apState.aps = apState.aps.filter((ap) => ap.floorId !== floorId);
+		clearFloorAps(floorId);
 		// The stored underlay outlives the plan it belongs to: its key is not derived from
 		// anything the floor still has once the image is gone.
 		void forgetFloorplan(floorId);
@@ -542,7 +583,24 @@ import { wallState } from '$state/wall-state.svelte.js';
 
 	function handleOpacityChange(e: Event) {
 		const input = e.target as HTMLInputElement;
-		floorplanState.floorplanScale = parseFloat(input.value);
+		if (!Number.isFinite(input.valueAsNumber)) return;
+		floorplanState.floorplanScale = input.valueAsNumber;
+		scheduleSave();
+	}
+
+	function setFloorLength(input: HTMLInputElement, field: 'ceilingHeight' | 'floorThickness') {
+		const floor = currentFloor();
+		const metres = unitToMetres(input.valueAsNumber, lengthDisplayUnit);
+		if (Number.isFinite(metres)) {
+			const [min, max] = field === 'ceilingHeight' ? [2, 10] as const : [0.05, 1] as const;
+			const next = Math.max(min, Math.min(max, metres));
+			if (next !== floor[field]) {
+				pushState();
+				floor[field] = next;
+				scheduleSave();
+			}
+		}
+		input.value = displayLength(floor[field], lengthDisplayUnit).text;
 	}
 </script>
 
@@ -594,6 +652,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 				const emptyData = new Uint8Array(w * h);
 				const dataUrl = encodeMask(emptyData, w, h);
 				wallState.wallMask = { dataUrl, width: w, height: h, originX: 0, originY: 0 };
+				appState.columnDraft = null;
 				appState.wallVectorMode = true;
 				if (window.innerWidth < 768) appState.sidebarOpen = false;
 				scheduleSave();
@@ -766,7 +825,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 						<span class="planning-state drawing">{t('Drawing')}</span>
 					{:else if currentFloor()?.planningArea}
 						<span class="planning-state drawn">
-							{t('{count} corners · {area} m²', { count: currentFloor()!.planningArea!.length, area: committedAreaSqm.toFixed(1) })}
+							{t('{count} corners · {area}', { count: currentFloor()!.planningArea!.length, area: formatArea(committedAreaSqm) })}
 						</span>
 					{:else}
 						<span class="planning-state">{t('Auto-detected')}</span>
@@ -779,7 +838,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 						{#if appState.planningDraft.length < 3}
 							{t('Click the corners of this floor.')}
 						{:else}
-							{t('{count} corners · {area} m² — press Enter to close, Backspace to undo the last corner.', { count: appState.planningDraft.length, area: draftAreaSqm.toFixed(1) })}
+							{t('{count} corners · {area} — press Enter to close, Backspace to undo the last corner.', { count: appState.planningDraft.length, area: formatArea(draftAreaSqm) })}
 						{/if}
 					</p>
 					<div class="planning-actions">
@@ -843,7 +902,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 					class="prop-input"
 					value={displayLength(currentFloor().ceilingHeight, lengthDisplayUnit).value}
 					min={ceilingHints.min} max={ceilingHints.max} step={ceilingHints.step}
-					onchange={(e) => { pushState(); currentFloor().ceilingHeight = unitToMetres(Number((e.target as HTMLInputElement).value), lengthDisplayUnit); scheduleSave(); }}
+					onchange={(e) => setFloorLength(e.currentTarget, 'ceilingHeight')}
 				/>
 				<span class="prop-unit">{lengthDisplayUnit}</span>
 			</div>
@@ -854,7 +913,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 					class="prop-input"
 					value={displayLength(currentFloor().floorThickness, lengthDisplayUnit).value}
 					min={thicknessHints.min} max={thicknessHints.max} step={thicknessHints.step}
-					onchange={(e) => { pushState(); currentFloor().floorThickness = unitToMetres(Number((e.target as HTMLInputElement).value), lengthDisplayUnit); scheduleSave(); }}
+					onchange={(e) => setFloorLength(e.currentTarget, 'floorThickness')}
 				/>
 				<span class="prop-unit">{lengthDisplayUnit}</span>
 			</div>
@@ -863,7 +922,13 @@ import { wallState } from '$state/wall-state.svelte.js';
 				<Select
 					value={String(currentFloor().floorMaterial)}
 					options={FLOOR_MATERIALS.map(m => ({ value: String(m.id), label: t(m.name) }))}
-					onchange={(v) => { pushState(); currentFloor().floorMaterial = Number(v) as any; scheduleSave(); }}
+					onchange={(v) => {
+						const material = FLOOR_MATERIALS.find((item) => item.id === Number(v));
+						if (!material) return;
+						pushState();
+						currentFloor().floorMaterial = material.id as FloorMaterialId;
+						scheduleSave();
+					}}
 				/>
 			</div>
 
@@ -942,6 +1007,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 							variant="primary"
 							size="sm"
 							onclick={() => {
+								appState.columnDraft = null;
 								appState.wallVectorMode = false;
 								appState.wallVectorDraft = null;
 							}}

@@ -10,7 +10,9 @@ export function validate(
 
 	for (const [node, adj] of graph.edges) {
 		for (const neighbor of adj) {
-			if (node < neighbor) {
+			if (node === neighbor) {
+				conflicts.push([node, node]);
+			} else if (node < neighbor) {
 				const colorA = assignment.get(node);
 				const colorB = assignment.get(neighbor);
 				if (colorA !== undefined && colorB !== undefined && colorA === colorB) {
@@ -20,5 +22,6 @@ export function validate(
 		}
 	}
 
-	return { valid: conflicts.length === 0, conflicts };
+	const complete = graph.nodes.every((node) => assignment.get(node) !== undefined);
+	return { valid: complete && conflicts.length === 0, conflicts };
 }

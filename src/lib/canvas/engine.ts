@@ -83,6 +83,9 @@ export class CanvasEngine {
 	 */
 	setLayers(layers: Layer[]): void {
 		this.layers = [...layers];
+		for (const layer of this.fades.keys()) {
+			if (!this.layers.includes(layer)) this.fades.delete(layer);
+		}
 		this.markDirty();
 	}
 
@@ -91,7 +94,7 @@ export class CanvasEngine {
 	}
 
 	removeLayer(id: string): void {
-		this.layers = this.layers.filter((l) => l.id !== id);
+		this.setLayers(this.layers.filter((l) => l.id !== id));
 	}
 
 	getLayer(id: string): Layer | undefined {
@@ -162,8 +165,8 @@ export class CanvasEngine {
 	};
 
 	private render(): void {
-		const bw = this.width * this.dpr;
-		const bh = this.height * this.dpr;
+		const bw = Math.round(this.width * this.dpr);
+		const bh = Math.round(this.height * this.dpr);
 		if (this.canvas.width !== bw || this.canvas.height !== bh) {
 			this.canvas.width = bw;
 			this.canvas.height = bh;

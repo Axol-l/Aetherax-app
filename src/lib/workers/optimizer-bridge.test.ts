@@ -199,6 +199,33 @@ describe('OptimizerBridge protocol', () => {
 		await third;
 	});
 
+	it('invalidates cached geometry when a pinned/fixed AP moves', async () => {
+		const bridge = new OptimizerBridge();
+		const mask = new Uint8Array(16);
+		const fixed1 = [
+			{
+				x: 10,
+				y: 10,
+				interferenceRadius: 40,
+				signalScale: 1,
+				verticalGap: 0,
+				band: '5ghz' as const
+			}
+		];
+		const fixed2 = [{ ...fixed1[0]!, x: 25 }];
+
+		const first = bridge.optimize(aps(), mask, 4, 4, 5, { seed: 1, fixedAps: fixed1 });
+		const worker = FakeWorker.latest();
+		worker.reply(result(worker.lastOfType('optimize')!.runId!, 1));
+		await first;
+
+		const second = bridge.optimize(aps(), mask, 4, 4, 5, { seed: 1, fixedAps: fixed2 });
+		const secondMsg = worker.lastOfType('optimize')!;
+		expect(secondMsg.geometryReused).toBe(false);
+		worker.reply(result(secondMsg.runId!, 2));
+		await second;
+	});
+
 	it('sends the plan again to a worker that was restarted', async () => {
 		const bridge = new OptimizerBridge();
 		const mask = new Uint8Array(16);

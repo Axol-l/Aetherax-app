@@ -9,6 +9,7 @@ import HeatmapWorker from './heatmap-worker.ts?worker';
 import type { HeatmapInput } from '$canvas/renderers/heatmap.js';
 
 interface Pending {
+	timer: ReturnType<typeof setTimeout>;
 	resolve: (image: { canvas: HTMLCanvasElement; x0: number; y0: number; texel: number } | null) => void;
 }
 
@@ -16,6 +17,16 @@ export class HeatmapRasterService {
 	private worker: Worker | null = null;
 	private nextId = 1;
 	private pending = new Map<number, Pending>();
+
+	terminate(): void {
+		this.worker?.terminate();
+		this.worker = null;
+		for (const { timer, resolve } of this.pending.values()) {
+			clearTimeout(timer);
+			resolve(null);
+		}
+		this.pending.clear();
+	}
 
 	private ensureWorker(): Worker | null {
 		if (this.worker) return this.worker;
@@ -34,22 +45,25 @@ export class HeatmapRasterService {
 			const pending = this.pending.get(id);
 			if (!pending) return;
 			this.pending.delete(id);
+			clearTimeout(pending.timer);
 			if (!pixels) {
 				pending.resolve(null);
 				return;
 			}
-			const canvas = document.createElement('canvas');
-			canvas.width = width;
-			canvas.height = height;
-			canvas
-				.getContext('2d')!
-				.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
-			pending.resolve({ canvas, x0, y0, texel });
+			try {
+				const canvas = document.createElement('canvas');
+				canvas.width = width;
+				canvas.height = height;
+				canvas
+					.getContext('2d')!
+					.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+				pending.resolve({ canvas, x0, y0, texel });
+			} catch {
+				pending.resolve(null);
+			}
 		};
-		worker.onerror = () => {
-			for (const pending of this.pending.values()) pending.resolve(null);
-			this.pending.clear();
-			this.worker = null;
+		worker.onerror = worker.onmessageerror = () => {
+			if (this.worker === worker) this.terminate();
 		};
 		this.worker = worker;
 		return worker;
@@ -59,12 +73,22 @@ export class HeatmapRasterService {
 	async request(
 		input: HeatmapInput
 	): Promise<{ canvas: HTMLCanvasElement; x0: number; y0: number; texel: number } | null> {
-		const worker = this.ensureWorker();
+		let worker: Worker | null;
+		try {
+			worker = this.ensureWorker();
+		} catch {
+			return null;
+		}
 		if (!worker) return null;
 		const id = this.nextId++;
 		return new Promise((resolve) => {
-			this.pending.set(id, { resolve });
-			worker.postMessage({ id, key: `tile:${id}`, input });
+			const timer = setTimeout(() => this.terminate(), 60_000);
+			this.pending.set(id, { resolve, timer });
+			try {
+				worker.postMessage({ id, key: `tile:${id}`, input });
+			} catch {
+				this.terminate();
+			}
 		});
 	}
 }

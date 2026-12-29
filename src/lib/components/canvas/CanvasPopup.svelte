@@ -19,35 +19,61 @@
 		children: Snippet;
 	} = $props();
 
-	let popupEl: HTMLDivElement;
-	const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-	let posX = $state(Math.max(8, Math.min(x, vw - maxWidth - 8)));
-	let posY = $state(y);
+	let popupEl = $state<HTMLDivElement>();
+	let posX = $state(8);
+	let posY = $state(8);
 	let visible = $state(false);
 
-	function adjustPosition() {
-		if (!popupEl) return;
-		const rect = popupEl.getBoundingClientRect();
-		if (rect.right > vw - 8) posX = vw - rect.width - 8;
-		if (posX < 8) posX = 8;
-		if (rect.bottom > maxY) posY = Math.max(8, maxY - rect.height);
-		visible = true;
-	}
-
-	// Render invisible first, measure, position, then show (no flicker)
+	// Render invisible first, measure, position, then show (no flicker).
+	// React to prop changes (x, y, maxY, maxWidth) when the popup stays mounted for a new click.
 	$effect(() => {
-		if (!popupEl) return;
-		requestAnimationFrame(adjustPosition);
+		const targetX = x;
+		const targetY = y;
+		const targetMaxY = maxY;
+		const targetMaxWidth = maxWidth;
+		const el = popupEl;
+		const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
 
-		const observer = new MutationObserver(() => {
-			requestAnimationFrame(adjustPosition);
-		});
-		observer.observe(popupEl, { childList: true, subtree: true, attributes: true });
-		return () => observer.disconnect();
+		posX = Math.max(8, Math.min(targetX, vw - targetMaxWidth - 8));
+		posY = Math.max(8, targetY);
+		visible = false;
+
+		if (!el) return;
+		let rafId = 0;
+
+		const adjustPosition = () => {
+			rafId = 0;
+			const curVw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+			const rect = el.getBoundingClientRect();
+			let nextX = Math.max(8, Math.min(targetX, curVw - targetMaxWidth - 8));
+			let nextY = Math.max(8, targetY);
+			if (nextX + rect.width > curVw - 8) nextX = Math.max(8, curVw - rect.width - 8);
+			if (nextY + rect.height > targetMaxY) nextY = Math.max(8, targetMaxY - rect.height);
+			if (nextX !== posX) posX = nextX;
+			if (nextY !== posY) posY = nextY;
+			visible = true;
+		};
+
+		const scheduleAdjust = () => {
+			if (rafId) cancelAnimationFrame(rafId);
+			rafId = requestAnimationFrame(adjustPosition);
+		};
+
+		scheduleAdjust();
+
+		const observer = new MutationObserver(scheduleAdjust);
+		observer.observe(el, { childList: true, subtree: true });
+		return () => {
+			if (rafId) cancelAnimationFrame(rafId);
+			observer.disconnect();
+		};
 	});
 
 	function handleKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape') onclose();
+		if (e.key === 'Escape') {
+			e.stopPropagation();
+			onclose();
+		}
 	}
 </script>
 

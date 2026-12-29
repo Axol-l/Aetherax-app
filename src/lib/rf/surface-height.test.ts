@@ -97,6 +97,13 @@ describe('a raised surface', () => {
 });
 
 describe('the deck of a raised surface', () => {
+	it('rejects flat rectangles and falls back for non-finite deck properties', () => {
+		expect(isDegenerateSurface(surface({ bx: 0 }))).toBe(true);
+		expect(isDegenerateSurface(surface({ by: 0 }))).toBe(true);
+		expect(surfaceThickness(surface({ thicknessM: NaN }))).toBe(0.2);
+		expect(surfaceAttenuationDb(surface({ attenuationDb: Infinity }))).toBe(15);
+	});
+
 	it('has a thickness and a default loss', () => {
 		const platform = surface();
 		expect(surfaceThickness(platform)).toBeCloseTo(0.2);

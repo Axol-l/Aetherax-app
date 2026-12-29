@@ -26,24 +26,20 @@ export function nextCustomMaterialId(existing: readonly CustomMaterial[]): numbe
  * 内置表加上用户的材质，拉平成应用其它部分期望的形状。
  */
 export function allWallMaterials(custom: readonly CustomMaterial[]): WallMaterial[] {
-	const builtIns = WALL_MATERIALS as readonly WallMaterial[];
-	if (custom.length === 0) return [...builtIns];
-	return [
-		...builtIns,
-		...custom.map(
-			(material): WallMaterial => ({
-				id: material.id as WallMaterialId,
-				name: material.name,
-				dbPerMeter: {
-					'2.4ghz': material.dbPerCrossing / Math.max(0.01, material.thicknessM),
-					'5ghz': material.dbPerCrossing / Math.max(0.01, material.thicknessM),
-					'6ghz': material.dbPerCrossing / Math.max(0.01, material.thicknessM)
-				},
-				typicalThickness: material.thicknessM,
-				color: material.color
-			})
-		)
-	];
+	return [...WALL_MATERIALS, ...customWallMaterials(custom)];
+}
+
+export function customWallMaterials(custom: readonly CustomMaterial[]): WallMaterial[] {
+	return custom.map((material) => {
+		const loss = material.dbPerCrossing / Math.max(1e-6, material.thicknessM);
+		return {
+			id: material.id as WallMaterialId,
+			name: material.name,
+			dbPerMeter: { '2.4ghz': loss, '5ghz': loss, '6ghz': loss },
+			typicalThickness: material.thicknessM,
+			color: [...material.color]
+		};
+	});
 }
 
 /** 按 id 查材质，先查内置的。 */

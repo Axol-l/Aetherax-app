@@ -116,7 +116,7 @@ export function phyRateMbps(
 	const table = (standard === 'ac' ? PHY_RATE_TABLE_AC : PHY_RATE_TABLE_AX)[
 		widthKey(channelWidthMhz)
 	];
-	const streams = Math.min(2, Math.max(1, Math.round(spatialStreams))) as 1 | 2;
+	const streams = Number.isFinite(spatialStreams) && Math.round(spatialStreams) >= 2 ? 2 : 1;
 	const maxMcs = table[streams].length - 1;
 	return table[streams][Math.min(maxMcs, Math.round(mcs))] ?? 0;
 }

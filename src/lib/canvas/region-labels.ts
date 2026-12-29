@@ -102,11 +102,19 @@ export function encodeMaterialMask(mask: Uint8Array, w: number, h: number): stri
 }
 
 /** 将 PNG data URL 解码为 Uint8Array 掩码（读取 R 通道）。 */
+const MAX_MATERIAL_MASK_CACHE = 32;
 const decodedMaterialCache = new Map<string, Uint8Array>();
 
 export function decodeMaterialMask(dataUrl: string, w: number, h: number): Promise<Uint8Array> {
-	const cached = decodedMaterialCache.get(dataUrl);
-	if (cached) return Promise.resolve(cached);
+	if (w <= 0 || h <= 0) return Promise.resolve(new Uint8Array(0));
+	const cacheKey = `${w}x${h}:${dataUrl}`;
+	const cached = decodedMaterialCache.get(cacheKey);
+	if (cached) {
+		// LRU 刷新并返回副本，防止调用方原地修改污染撤销/重做缓存。
+		decodedMaterialCache.delete(cacheKey);
+		decodedMaterialCache.set(cacheKey, cached);
+		return Promise.resolve(new Uint8Array(cached));
+	}
 	return new Promise((resolve) => {
 		const img = new Image();
 		img.onload = () => {
@@ -120,8 +128,13 @@ export function decodeMaterialMask(dataUrl: string, w: number, h: number): Promi
 			for (let i = 0; i < mask.length; i++) {
 				mask[i] = data[i * 4]!;
 			}
-			decodedMaterialCache.set(dataUrl, mask);
-			resolve(mask);
+			decodedMaterialCache.set(cacheKey, mask);
+			while (decodedMaterialCache.size > MAX_MATERIAL_MASK_CACHE) {
+				const oldest = decodedMaterialCache.keys().next().value;
+				if (oldest === undefined) break;
+				decodedMaterialCache.delete(oldest);
+			}
+			resolve(new Uint8Array(mask));
 		};
 		img.onerror = () => resolve(new Uint8Array(w * h));
 		img.src = dataUrl;

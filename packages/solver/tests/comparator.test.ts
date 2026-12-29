@@ -15,6 +15,17 @@ describe('comparator', () => {
 		expect(names).toContain('backtracking');
 	});
 
+	it('ignores fixed assignments outside the graph in all four algorithms', () => {
+		const graph = petersenGraph();
+		const { results } = compareAll(graph, {
+			availableColors: TEST_COLORS, fixedAssignments: new Map([['foreign', 99]])
+		});
+		for (const result of results) {
+			expect(result.assignment.size).toBe(graph.nodes.length);
+			expect(result.assignment.has('foreign')).toBe(false);
+		}
+	});
+
 	it('all results have valid assignments', () => {
 		const g = petersenGraph();
 		const result = compareAll(g, { availableColors: TEST_COLORS });

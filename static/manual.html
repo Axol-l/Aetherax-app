@@ -21,8 +21,10 @@
 	h2 { font-size: 20px; margin: 36px 0 12px; padding-bottom: 6px; border-bottom: 1px solid #e5e7eb; color: #111827; }
 	h3 { font-size: 16px; margin: 24px 0 8px; color: #111827; }
 	p { margin: 8px 0; }
-	ol { margin: 8px 0 12px; padding-left: 24px; }
+	ol, ul { margin: 8px 0 12px; padding-left: 24px; }
 	li { margin: 4px 0; }
+	code { padding: 1px 5px; border-radius: 4px; background: #f3f4f6; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+	a { color: #0f766e; text-decoration: underline; }
 	table { border-collapse: collapse; width: 100%; margin: 12px 0 18px; font-size: 14px; }
 	th, td { border: 1px solid #d1d5db; padding: 6px 10px; text-align: left; vertical-align: top; }
 	th { background: #f3f4f6; font-weight: 600; }
@@ -56,7 +58,7 @@
 <h2>1. 启动与界面</h2>
 <h3>1.1 启动</h3>
 <ol>
-<li>运行安装包 Aetherax_0.1.0_x64-setup.exe，按向导完成安装。</li>
+<li>运行安装包 Aetherax_1.0.0_x64-setup.exe，按向导完成安装。</li>
 <li>从开始菜单或安装目录运行 Aetherax。</li>
 <li>首次启动会显示欢迎窗口。点击 Get Started 进入主界面；勾选 Don't show this again 后不再显示。</li>
 <li>如果窗口空白，安装 Microsoft Edge WebView2 Runtime 后重新启动。</li>
@@ -65,12 +67,12 @@
 <p>界面分为五个区域：</p>
 <ol>
 <li>顶部工具栏：工程名、File 菜单、撤销、重做、单位切换、语言切换、帮助、侧栏开关。</li>
-<li>左侧侧栏：Floorplan 与 APs 两个标签页，底部固定 Coverage、Placement optimiser 和 Placement advice。</li>
+<li>右侧侧栏：Floorplan 与 APs 两个标签页，底部固定 Coverage、Placement optimiser 和 Placement advice。</li>
 <li>中间画布：平面图、墙体、AP、热力图和各类覆盖物。</li>
 <li>画布左下角 Layers 面板：图层开关、底图不透明度、视图角度、信号强度色标。</li>
 <li>底部状态栏：缩放比例、Fit 按钮、单层/平铺/堆叠/3D 视图切换。</li>
 </ol>
-<p>顶部工具栏的工程名可以双击改名，输入后按 Enter 确认，按 Esc 取消。帮助按钮打开版本信息、快捷键和入门说明。</p>
+<p>顶部工具栏的工程名可以双击改名，输入后按 Enter 确认，按 Esc 取消。帮助按钮打开内置使用手册。</p>
 <h2>2. 工程与文件</h2>
 <h3>2.1 新建工程</h3>
 <ol>
@@ -369,8 +371,14 @@
 <p>Coverage 下方是 Capacity 卡片：同时显示 Clients（当前 AP 数 / 按每台 AP 的 Client 容量估算）和 Traffic（业务需求 / 规划供给），两者共用一条状态条。没有房间类型/密度数据时只显示 Clients。</p>
 <p>点击 Capacity 标题旁的 ⓘ 可打开 Capacity assumptions，选择 Office、High density、IoT / hotel 预设，或自定义 Activity 和 1 流占比。预设计算的是规划容量，不是实测终端普查。</p>
 <p>默认 Office 假设：</p>
-<p>- 终端构成：1 流 60%、2 流 35%、4 流 5%；第一版只启用 1/2 流，4 流不参与计算； - 业务量：低 2、标准 10、高档 20 Mbps/终端；未标注房间类型的区域不计业务需求；没有可统计的房间类型时不显示 Traffic； - 并发率（活动因子）30%；参考 Cisco 高密度设计指南的 20–30% 并发使用区间； - MAC 效率 45%、可用率 70%； - 供给按中位 SINR，边缘警告按 5% 分位。</p>
-<p>完整的传播、材质、PHY、容量和优化器参数，以及每项的可信度分级，见 [MODEL-PARAMETERS.zh-CN.md](./MODEL-PARAMETERS.zh-CN.md)。</p>
+<ul>
+<li>终端构成：1 流 60%、2 流 35%、4 流 5%；第一版只启用 1/2 流，4 流不参与计算；</li>
+<li>业务量：低 2、标准 10、高档 20 Mbps/终端；未标注房间类型的区域不计业务需求；没有可统计的房间类型时不显示 Traffic；</li>
+<li>并发率（活动因子）30%；参考 Cisco 高密度设计指南的 20–30% 并发使用区间；</li>
+<li>MAC 效率 45%、可用率 70%；</li>
+<li>供给按中位 SINR，边缘警告按 5% 分位。</li>
+</ul>
+<p>完整的传播、材质、PHY、容量和优化器参数，以及每项的可信度分级，见 <a href="./MODEL-PARAMETERS.zh-CN.md" target="_blank" rel="noopener noreferrer">MODEL-PARAMETERS.zh-CN.md</a>。</p>
 <h3>10.2 优化放置</h3>
 <p>单层工程：</p>
 <ol>
@@ -408,7 +416,7 @@
 <li>颜色表示接收信号强度，单位 dBm。</li>
 <li>低于热力图着色下限（覆盖门限下方 10 dB）的区域保持透明。</li>
 </ol>
-<p>Layers 面板中的按钮会显示当前视图，例如 `Heatmap view: RSSI`；点击后循环切换：</p>
+<p>Layers 面板中的按钮会显示当前视图，例如 <code>Heatmap view: RSSI</code>；点击后循环切换：</p>
 <ol>
 <li>RSSI：接收信号强度，色标单位 dBm；</li>
 <li>SINR：最强 AP 与服务小区干扰的比值；</li>

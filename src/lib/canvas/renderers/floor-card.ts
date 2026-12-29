@@ -99,6 +99,7 @@ export interface CardBox {
  * `sync` 由两个视图的 `setFloors` 驱动，同时清理不再需要的 URL 与已删除楼层的条目。
  */
 export class FloorCardCache {
+	private readonly sources = new Map<string, FloorCardSource>();
 	readonly images = new Map<string, HTMLImageElement>();
 	/**
 	 * 按楼层 id 索引的覆盖图像，由调用方（`CanvasView` 的预热循环）填充而非在此计算，
@@ -129,6 +130,7 @@ export class FloorCardCache {
 	 */
 	private ensureWalls(s: FloorCardSource): void {
 		if (!s.maskUrl || s.maskWidth <= 0 || s.maskHeight <= 0) {
+			this.wallJobs.delete(s.id);
 			this.wallCanvases.delete(s.id);
 			return;
 		}
@@ -139,22 +141,27 @@ export class FloorCardCache {
 		const materialImg = s.materialUrl ? this.images.get(s.materialUrl) : null;
 		if (!maskImg) return;
 
-		this.wallJobs.set(s.id, signature);
+		this.wallCanvases.delete(s.id);
+		const floorId = s.id;
+		this.wallJobs.set(floorId, signature);
 		void Promise.all([whenDecoded(maskImg), materialImg ? whenDecoded(materialImg) : null]).then(
-			() => {
-				this.wallJobs.delete(s.id);
-				// 已有更新的签名（用户绘制了其他材质）占用该位置。
-				if (this.wallSignature(s) !== signature) return;
-				const mask = readRaster(maskImg, s.maskWidth, s.maskHeight);
-				const materials = materialImg ? readRaster(materialImg, s.maskWidth, s.maskHeight) : null;
-				this.wallCanvases.set(s.id, {
+			([maskReady, materialReady]) => {
+				if (this.wallJobs.get(floorId) !== signature) return;
+				this.wallJobs.delete(floorId);
+				const current = this.sources.get(floorId);
+				if (!current || this.wallSignature(current) !== signature || !maskReady) return;
+				const mask = readRaster(maskImg, current.maskWidth, current.maskHeight);
+				const materials = materialReady && materialImg
+					? readRaster(materialImg, current.maskWidth, current.maskHeight)
+					: null;
+				this.wallCanvases.set(floorId, {
 					signature,
 					canvas: colorizeWalls(
 						mask,
-						s.maskWidth,
-						s.maskHeight,
+						current.maskWidth,
+						current.maskHeight,
 						materials,
-						s.defaultMaterial as WallMaterialId
+						current.defaultMaterial as WallMaterialId
 					)
 				});
 				this.onLoad?.();
@@ -165,9 +172,9 @@ export class FloorCardCache {
 	/** 加载需要的内容，丢弃不再需要的。 */
 	sync(sources: FloorCardSource[]): void {
 		const wanted = new Set<string>();
-		const liveFloors = new Set<string>();
+		this.sources.clear();
 		for (const s of sources) {
-			liveFloors.add(s.id);
+			this.sources.set(s.id, s);
 			for (const url of [s.planUrl, s.maskUrl, s.materialUrl]) {
 				if (!url) continue;
 				wanted.add(url);
@@ -183,11 +190,14 @@ export class FloorCardCache {
 		for (const url of [...this.images.keys()]) {
 			if (!wanted.has(url)) this.images.delete(url);
 		}
+		for (const id of this.wallJobs.keys()) {
+			if (!this.sources.has(id)) this.wallJobs.delete(id);
+		}
 		for (const id of [...this.heatmaps.keys()]) {
-			if (!liveFloors.has(id)) this.heatmaps.delete(id);
+			if (!this.sources.has(id)) this.heatmaps.delete(id);
 		}
 		for (const id of [...this.wallCanvases.keys()]) {
-			if (!liveFloors.has(id)) this.wallCanvases.delete(id);
+			if (!this.sources.has(id)) this.wallCanvases.delete(id);
 		}
 	}
 
@@ -331,12 +341,15 @@ function readRaster(img: HTMLImageElement, width: number, height: number): Uint8
 	return out;
 }
 
-/** 图像可解码时 resolve；已可解码则立即 resolve。 */
-function whenDecoded(img: HTMLImageElement): Promise<void> {
-	if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+function whenDecoded(img: HTMLImageElement): Promise<boolean> {
+	if (img.complete) return Promise.resolve(img.naturalWidth > 0);
 	return new Promise((resolve) => {
-		// 两种结果都会 resolve：加载失败的掩码仍会绘制原始轮廓。
-		img.addEventListener('load', () => resolve(), { once: true });
-		img.addEventListener('error', () => resolve(), { once: true });
+		const finish = () => {
+			img.removeEventListener('load', finish);
+			img.removeEventListener('error', finish);
+			resolve(img.complete && img.naturalWidth > 0);
+		};
+		img.addEventListener('load', finish);
+		img.addEventListener('error', finish);
 	});
 }

@@ -33,18 +33,30 @@ export interface ShortcutHooks {
 
 /** 为画布处理一次按键。 */
 export function handleShortcut(e: KeyboardEvent, hooks: ShortcutHooks): void {
-	const target = e.target as HTMLElement;
+	// 模态对话框打开时，不响应画布快捷键，防止在弹窗背后误删对象或切模式。
+	if (
+		typeof document !== 'undefined' &&
+		document.querySelector('[role="dialog"][aria-modal="true"]')
+	) {
+		return;
+	}
+
+	const target = e.target as HTMLElement | null;
 	const isInput =
-		target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
+		!!target &&
+		(target.tagName === 'INPUT' ||
+			target.tagName === 'TEXTAREA' ||
+			target.tagName === 'SELECT' ||
+			target.isContentEditable);
 	const mod = e.metaKey || e.ctrlKey;
 	const markDirty = () => canvasEngineRef.engine?.markDirty();
 
 	/*
-	 * 撤销与重做优先，任何模式下都是。
+	 * 撤销与重做优先，任何画布模式下都是（文本输入内保留原生撤销）。
 	 *
 	 * 撤销属于项目而非当前打开的工具，因此在其他逻辑取用按键之前处理。
 	 */
-	if (mod && (e.key === 'z' || e.key === 'Z')) {
+	if (!isInput && mod && (e.key === 'z' || e.key === 'Z')) {
 		e.preventDefault();
 		if (e.shiftKey) redo();
 		else undo();
@@ -167,7 +179,7 @@ export function handleShortcut(e: KeyboardEvent, hooks: ShortcutHooks): void {
 		return;
 	}
 
-	if (e.key === 'Delete' || e.key === 'Backspace') {
+	if (!isInput && (e.key === 'Delete' || e.key === 'Backspace')) {
 		if (canvasState.selectedApIds.length > 0) {
 			e.preventDefault();
 			removeAps([...canvasState.selectedApIds]);

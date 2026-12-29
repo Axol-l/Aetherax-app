@@ -78,11 +78,11 @@ function estimateAdditionalAps(apsOnFloor: number, coverage: number, target: num
 }
 
 /** How many access points a coverage surplus looks like.*/
-function estimateRedundantAps(apsOnFloor: number, coverage: number, target: number): number {
+function estimateRedundantAps(apsOnFloor: number, coverage: number, target: number, requiredAps: number): number {
 	return clamp(
 		Math.round((apsOnFloor * (coverage - target)) / Math.max(coverage, 1)),
 		1,
-		MAX_REMOVE
+		Math.min(MAX_REMOVE, Math.max(1, apsOnFloor - Math.max(1, requiredAps)))
 	);
 }
 
@@ -96,17 +96,23 @@ export function evaluateApAdvice(ctx: AdviceContext): AdviceFinding[] {
 	 * 而那个 80 在界面上根本看不见。现在没要求就不产生以目标为准的建议：
 	 * 容量、信道、干扰这些不依赖目标的问题照报，增删 AP 的数量估计不报。
 	 */
-	const target = ctx.target;
+	const target = Math.round(ctx.target);
 	const hasTarget = target > 0;
-	const base = { coverage: Math.round(ctx.coverage), target: Math.round(target) };
+	const coverage = Math.round(ctx.coverage);
+	const interference = Math.round(ctx.interference);
+	const contention = Math.round(ctx.contention);
+	const buildingCoverage = ctx.buildingCoverage === null ? null : Math.round(ctx.buildingCoverage);
+	const devices = Math.round(ctx.devices);
+	const clientCapacity = Math.round(ctx.clientCapacity);
+	const base = { coverage, target };
 	const perAp =
-		ctx.apsOnFloor > 0 && ctx.clientCapacity > 0
-			? Math.max(1, Math.round(ctx.clientCapacity / ctx.apsOnFloor))
+		ctx.apsOnFloor > 0 && clientCapacity > 0
+			? Math.max(1, Math.round(clientCapacity / ctx.apsOnFloor))
 			: DEFAULT_CLIENTS_PER_AP;
 	const requiredAps =
-		ctx.devices > 0 && perAp > 0 ? Math.ceil(ctx.devices / perAp) : 0;
+		devices > 0 && perAp > 0 ? Math.ceil(devices / perAp) : 0;
 	const capacityShortfall =
-		ctx.devices > 0 && ctx.clientCapacity > 0 && ctx.devices > ctx.clientCapacity;
+		devices > 0 && clientCapacity > 0 && devices > clientCapacity;
 
 	if (!ctx.calibrated) {
 		findings.push({ kind: 'calibrate', severity: 'info', params: {} });
@@ -117,9 +123,9 @@ export function evaluateApAdvice(ctx: AdviceContext): AdviceFinding[] {
 			kind: 'capacity',
 			severity: 'action',
 			params: {
-				devices: Math.round(ctx.devices),
+				devices,
 				perAp,
-				capacity: Math.round(ctx.clientCapacity),
+				capacity: clientCapacity,
 				required: requiredAps,
 				current: ctx.apsOnFloor,
 				count: Math.max(1, requiredAps - ctx.apsOnFloor)
@@ -127,8 +133,8 @@ export function evaluateApAdvice(ctx: AdviceContext): AdviceFinding[] {
 		});
 	}
 
-	if (hasTarget && ctx.apsOnFloor > 0 && ctx.coverage < target) {
-		const count = estimateAdditionalAps(ctx.apsOnFloor, ctx.coverage, target);
+	if (hasTarget && ctx.apsOnFloor > 0 && coverage < target) {
+		const count = estimateAdditionalAps(ctx.apsOnFloor, coverage, target);
 		const params: Record<string, string | number> = { ...base, count };
 
 		if (ctx.floorAreaSqm && ctx.floorAreaSqm > 0) {
@@ -140,15 +146,15 @@ export function evaluateApAdvice(ctx: AdviceContext): AdviceFinding[] {
 		!capacityShortfall &&
 		(requiredAps === 0 || ctx.apsOnFloor > requiredAps) &&
 		ctx.apsOnFloor >= 2 &&
-		ctx.coverage - target >= SURPLUS_FOR_REMOVAL &&
-		ctx.coverage > 0
+		coverage - target >= SURPLUS_FOR_REMOVAL &&
+		coverage > 0
 	) {
 		findings.push({
 			kind: 'remove-aps',
 			severity: 'action',
 			params: {
 				...base,
-				count: estimateRedundantAps(ctx.apsOnFloor, ctx.coverage, target)
+				count: estimateRedundantAps(ctx.apsOnFloor, coverage, target, requiredAps)
 			}
 		});
 	}
@@ -161,16 +167,16 @@ export function evaluateApAdvice(ctx: AdviceContext): AdviceFinding[] {
 		});
 	}
 
-	if (ctx.interference >= INTERFERENCE_HIGH || ctx.contention >= CONTENTION_HIGH) {
+	if (interference >= INTERFERENCE_HIGH || contention >= CONTENTION_HIGH) {
 		findings.push({
 			kind: 'interference',
 			// Below target the honest reading is "this will get worse if you add
 			// APs"; at or above it, the interference is what is left to fix.
 			// Without a target there is nothing to compare against, so it stays context.
-			severity: hasTarget && ctx.coverage >= target ? 'action' : 'info',
+			severity: hasTarget && coverage >= target ? 'action' : 'info',
 			params: {
-				interference: Math.round(ctx.interference),
-				contention: Math.round(ctx.contention)
+				interference,
+				contention
 			}
 		});
 	}
@@ -178,23 +184,23 @@ export function evaluateApAdvice(ctx: AdviceContext): AdviceFinding[] {
 	if (
 		hasTarget &&
 		ctx.multiFloor &&
-		ctx.buildingCoverage !== null &&
+		buildingCoverage !== null &&
 		ctx.worstFloor &&
-		ctx.buildingCoverage - ctx.worstFloor.coverage >= FLOOR_SPREAD &&
-		ctx.worstFloor.coverage < target
+		buildingCoverage - Math.round(ctx.worstFloor.coverage) >= FLOOR_SPREAD &&
+		Math.round(ctx.worstFloor.coverage) < target
 	) {
 		findings.push({
 			kind: 'rebalance-floor',
 			severity: 'action',
 			params: {
-				building: Math.round(ctx.buildingCoverage),
+				building: buildingCoverage,
 				coverage: Math.round(ctx.worstFloor.coverage),
 				floor: ctx.worstFloor.name
 			}
 		});
 	}
 
-	if (hasTarget && findings.length === 0 && ctx.coverage >= target) {
+	if (hasTarget && findings.length === 0 && coverage >= target) {
 		findings.push({
 			kind: 'meets-target',
 			severity: 'good',

@@ -5,13 +5,15 @@
 	
 	import { clearHistory } from '$state/history.svelte';
 	import { clearSavedState } from '$state/persistence.svelte';
-	import { floorState } from '$state/floor-state.svelte';
+	import { resetFloors } from '$state/floor-state.svelte';
 	import { t } from '$state/i18n.svelte';
 	import { floorplanState } from '$state/floorplan-state.svelte.js';
 	import { projectMeta, resetProjectSettings } from '$state/project-meta.svelte.js';
-	import { optimizerState, resetRunHistory } from '$state/optimizer-state.svelte.js';
-	import { apState } from '$state/ap-state.svelte.js';
-	import { wallState } from '$state/wall-state.svelte.js';
+	import { floorCoverage, optimizerState, resetRunHistory } from '$state/optimizer-state.svelte.js';
+	import { apState, resetApNumbering } from '$state/ap-state.svelte.js';
+	import { canvasState, clearSelection } from '$state/canvas.svelte.js';
+	import { resetSolverState } from '$state/solver.svelte.js';
+	import { cancelOptimizer } from '$state/optimizer.svelte.js';
 
 	let {
 		open = $bindable(false),
@@ -24,22 +26,19 @@
 	let projectName = $state('Untitled Project');
 
 	function handleConfirm() {
-		if (floorplanState.floorplanUrl?.startsWith('blob:')) {
-			URL.revokeObjectURL(floorplanState.floorplanUrl);
-		}
+		if (optimizerState.isRunning) cancelOptimizer();
+		floorCoverage.clear();
+		clearSelection();
+		canvasState.hoveredApId = null;
+		canvasState.reviewHighlight = null;
+		resetSolverState();
+		resetApNumbering();
 		projectMeta.name = projectName;
 		apState.band = '5ghz';
 		apState.channelWidth = 20;
 		apState.regulatoryDomain = 'fcc';
 		apState.aps = [];
-		floorplanState.floorplanUrl = null;
-		floorplanState.floorplanScale = 0.4;
-		wallState.wallMask = null;
-		wallState.wallMaterial = 0;
-		wallState.materialMask = null;
-		wallState.roomTypeMask = null;
-		floorplanState.calibration = null;
-		floorplanState.floorplanBoundary = null;
+		floorplanState.importNotice = null;
 		projectMeta.ispSpeed = 0;
 		projectMeta.targetThroughput = 25;
 		// 规划参数一次性归位。以前这里手抄了六个字段，漏掉的（覆盖率下限、传播环境、
@@ -48,33 +47,12 @@
 		// 上一次运行的标记属于上一个工程；留着它，新工程一打开就会误报“设置已改”。
 		resetRunHistory();
 		// 重跑次数不属于工程文档，新建工程也回到默认，免得跟着上一次会话走。
-		optimizerState.restarts = 1;
+		Object.assign(optimizerState, {
+			restarts: 1, coverage: 0, interference: 0, contention: 0, interferenceMeasured: false,
+			interferenceKnown: true, score: 0, progress: 0, error: null, status: ''
+		});
 
-		// Reset floor state to a single default floor
-		const newFloorId = crypto.randomUUID();
-		floorState.floors = [{
-			id: newFloorId,
-			name: 'Floor 1',
-			level: 0,
-			ceilingHeight: 3.0,
-			floorThickness: 0.2,
-			floorMaterial: 1,
-			floorplanUrl: null,
-			floorplanScale: 0.4,
-			floorplanOffsetX: 0,
-			floorplanOffsetY: 0,
-			calibration: null,
-			floorplanBoundary: null,
-			wallMask: null,
-			wallAttenuation: 5,
-			wallMaterial: 0,
-			materialMask: null,
-			roomTypeMask: null,
-			roomDensityOverrides: {},
-			roomCustomLabels: {}
-		}];
-		floorState.currentFloorId = newFloorId;
-
+		resetFloors();
 		clearHistory();
 		void clearSavedState();
 
@@ -95,8 +73,11 @@
 	function handleKeyDown(e: KeyboardEvent) {
 		if (!open) return;
 		if (e.key === 'Escape') {
+			e.preventDefault();
 			open = false;
 		} else if (e.key === 'Enter') {
+			const active = document.activeElement;
+			if (active instanceof HTMLButtonElement || active instanceof HTMLInputElement) return;
 			e.preventDefault();
 			handleConfirm();
 		}

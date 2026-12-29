@@ -169,7 +169,9 @@ export interface FloorOutcome {
 	score: number;
 	ok: boolean;
 	/** AP 会放到哪里，世界坐标。 */
-	positions: Array<{ id: string; x: number; y: number }>;
+	positions: Array<{ id: string; x: number; y: number; facingDeg?: number }>;
+	/** 本次运行确定的发射功率与对应半径（单次或多次重启均随结果保留）。 */
+	powers?: Array<{ id: string; power: number; radius: number }>;
 	/**
 	 * 该楼层自己方案的冲突图，只在请求图时（`{ graphOnly: true }`）才有。
 	 */
@@ -236,6 +238,36 @@ export function powerLevelsFor(configuredPower: number): number[] {
 		levels.push(level);
 	}
 	return levels;
+}
+
+/** 把一次优化的位置与可选功率合并成单步可撤销操作。 */
+export function applyOutcome(
+	positions: Array<{ id: string; x: number; y: number; facingDeg?: number }>,
+	powers: Array<{ id: string; power: number; radius: number }> | undefined
+): void {
+	const powerById = new Map<string, { power: number; radius: number }>();
+	for (const entry of powers ?? []) powerById.set(entry.id, entry);
+	if (positions.length === 0 && powerById.size === 0) return;
+
+	beginMove();
+	const touched = new Set<string>();
+	for (const pos of positions) {
+		touched.add(pos.id);
+		const powerEntry = powerById.get(pos.id);
+		const patch: Partial<AccessPoint> = { x: pos.x, y: pos.y };
+		if (pos.facingDeg !== undefined) patch.facingDeg = pos.facingDeg;
+		if (powerEntry) {
+			patch.power = powerEntry.power;
+			patch.interferenceRadius = powerEntry.radius;
+		}
+		updateAp(pos.id, patch);
+	}
+	for (const [id, entry] of powerById) {
+		if (touched.has(id)) continue;
+		updateAp(id, { power: entry.power, interferenceRadius: entry.radius });
+	}
+	// 故意改一下状态，保证画布的响应式能触发。
+	apState.aps = [...apState.aps];
 }
 
 /**

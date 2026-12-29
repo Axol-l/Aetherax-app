@@ -29,9 +29,19 @@ function deserializeResult(data: SerializedSolverResult): SolverResult {
 
 export class SolverBridge {
 	private worker: Worker | null = null;
+	private nextRequestId = 1;
+	private activeRequestId: number | null = null;
+	private expectedType: 'result' | 'comparison' | null = null;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	private pendingResolve: ((value: any) => void) | null = null;
 	private pendingReject: ((reason: unknown) => void) | null = null;
+
+	private clearPending(): void {
+		this.activeRequestId = null;
+		this.expectedType = null;
+		this.pendingResolve = null;
+		this.pendingReject = null;
+	}
 
 	private getWorker(): Worker {
 		if (!this.worker) {
@@ -41,28 +51,44 @@ export class SolverBridge {
 			);
 			this.worker.onmessage = (event) => {
 				const { data } = event;
-				if (data.type === 'result' && this.pendingResolve) {
-					this.pendingResolve(deserializeResult(data.data));
-					this.pendingResolve = null;
-					this.pendingReject = null;
-				} else if (data.type === 'comparison' && this.pendingResolve) {
+				// 丢弃已被新请求覆盖的过期回复，避免乱序或 solve/compare 类型错配。
+				if (this.activeRequestId === null || data.requestId !== this.activeRequestId) {
+					return;
+				}
+				const resolve = this.pendingResolve;
+				const reject = this.pendingReject;
+				const expected = this.expectedType;
+				this.clearPending();
+
+				if (data.type === 'error') {
+					reject?.(new Error(data.error ?? 'Solver worker failed'));
+					return;
+				}
+				if (data.type === 'result' && expected === 'result' && resolve) {
+					resolve(deserializeResult(data.data));
+				} else if (data.type === 'comparison' && expected === 'comparison' && resolve) {
 					const results: ComparisonResult = {
 						results: data.data.results.map((r: SerializedSolverResult & { algorithm: string }) => ({
 							...deserializeResult(r),
 							algorithm: r.algorithm
 						}))
 					};
-					this.pendingResolve(results);
-					this.pendingResolve = null;
-					this.pendingReject = null;
+					resolve(results);
+				} else {
+					reject?.(new Error(`Unexpected solver reply type: ${String(data.type)}`));
 				}
 			};
 			this.worker.onerror = (err) => {
-				if (this.pendingReject) {
-					this.pendingReject(err);
-					this.pendingResolve = null;
-					this.pendingReject = null;
-				}
+				const reject = this.pendingReject;
+				this.clearPending();
+				this.worker?.terminate();
+				this.worker = null;
+				reject?.(err);
+			};
+			this.worker.onmessageerror = () => {
+				const reject = this.pendingReject;
+				this.clearPending();
+				reject?.(new Error('Solver worker message could not be deserialized'));
 			};
 		}
 		return this.worker;
@@ -78,13 +104,20 @@ export class SolverBridge {
 		}
 	): Promise<SolverResult> {
 		return new Promise((resolve, reject) => {
-			// 上一个请求还没结束的话，直接让它失败
 			if (this.pendingReject) {
 				this.pendingReject(new Error('Superseded by new request'));
 			}
+			const requestId = this.nextRequestId++;
+			this.activeRequestId = requestId;
+			this.expectedType = 'result';
 			this.pendingResolve = resolve;
 			this.pendingReject = reject;
-			this.getWorker().postMessage({ type: 'solve', graph, options });
+			try {
+				this.getWorker().postMessage({ type: 'solve', requestId, graph, options });
+			} catch (err) {
+				this.clearPending();
+				reject(err);
+			}
 		});
 	}
 
@@ -97,18 +130,28 @@ export class SolverBridge {
 		}
 	): Promise<ComparisonResult> {
 		return new Promise((resolve, reject) => {
-			// 上一个请求还没结束的话，直接让它失败
 			if (this.pendingReject) {
 				this.pendingReject(new Error('Superseded by new request'));
 			}
+			const requestId = this.nextRequestId++;
+			this.activeRequestId = requestId;
+			this.expectedType = 'comparison';
 			this.pendingResolve = resolve;
 			this.pendingReject = reject;
-			this.getWorker().postMessage({ type: 'compare', graph, options });
+			try {
+				this.getWorker().postMessage({ type: 'compare', requestId, graph, options });
+			} catch (err) {
+				this.clearPending();
+				reject(err);
+			}
 		});
 	}
 
 	terminate(): void {
+		const reject = this.pendingReject;
+		this.clearPending();
 		this.worker?.terminate();
 		this.worker = null;
+		reject?.(new Error('Solver worker terminated'));
 	}
 }

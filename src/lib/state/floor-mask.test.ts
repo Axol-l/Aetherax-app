@@ -77,6 +77,16 @@ describe('getFloorMask', () => {
 		expect(mask!.width).toBeLessThan(200);
 	});
 
+	it('reuses the raster on column-only floors with no walls array', async () => {
+		floorState.floors = [floorWithWalls({
+			walls: undefined,
+			columns: [{ id: 'c', shape: 'circle', ax: 10, ay: 10, bx: 15, by: 10, material: 1 }]
+		})];
+		const first = await getFloorMask('f1');
+		expect(first).not.toBeNull();
+		expect(await getFloorMask('f1')).toBe(first);
+	});
+
 	it('takes the stored mask as the frame when there is one', async () => {
 		floorState.floors = [
 			floorWithWalls({

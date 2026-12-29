@@ -64,6 +64,7 @@ export function trackHeatmapInputs(): void {
 		void ap.channelWidth;
 		void ap.interferenceRadius;
 		void ap.assignedChannel;
+		void ap.modelId;
 		void ap.power;
 		void ap.floorId;
 		// 一旦项目建模了安装高度，它就参与每条路径的几何；
@@ -130,13 +131,9 @@ export async function heatmapApsForFloor(floorId: string): Promise<HeatmapSource
 		const hiLevel = Math.max(cur.level, adj.level);
 		let totalSlabThickness = 0;
 		for (const f of sortedFloors) {
-			if (f.level < loLevel || f.level >= hiLevel) continue;
-			const upperIdx = sortedFloors.findIndex((s) => s.level === f.level + 1);
-			if (upperIdx >= 0) {
-				// 厚度无论楼板为何种材质都计入：dB 值来自 `getFloorSlabAttenuation`，
-				// 它对不认识的材质 id 有回退值，此处不因查询失败而跳过厚度。
-				totalSlabThickness += sortedFloors[upperIdx]!.floorThickness;
-			}
+			if (f.level <= loLevel || f.level > hiLevel) continue;
+			// 厚度为 0 或缺失时按标准 0.2 m 兜底，与 boundarySlabLossDb 保持一致，避免跨层楼板损耗归零。
+			totalSlabThickness += f.floorThickness > 0 ? f.floorThickness : 0.2;
 		}
 		// 空洞是上层楼板上的开口。只有一层间隔才对应单块可检验的楼板；
 		// 更高的间隔会穿过数块楼板，按累计 dB 计算。
@@ -234,8 +231,8 @@ export async function heatmapApsForFloor(floorId: string): Promise<HeatmapSource
 					data: self.roomTypeData,
 					width: self.width,
 					height: self.height,
-					originX: 0,
-					originY: 0
+					originX: self.originX,
+					originY: self.originY
 				};
 			}
 			return {

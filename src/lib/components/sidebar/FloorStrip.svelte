@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { floorState, addFloor, removeFloor, switchFloor } from '$state/floor-state.svelte.js';
-	import { apState } from '$state/ap-state.svelte.js';
+	import { clearFloorAps } from '$state/ap-state.svelte.js';
 	import { pushState } from '$state/history.svelte.js';
 	import { scheduleSave } from '$state/persistence.svelte.js';
 	import { t } from '$state/i18n.svelte';
@@ -8,6 +8,8 @@
 
 	let editingFloorId = $state<string | null>(null);
 	let editingFloorName = $state('');
+	let renameInput = $state<HTMLInputElement>();
+	$effect(() => { renameInput?.focus(); });
 
 	let confirmOpen = $state(false);
 	let confirmMessage = $state('');
@@ -62,8 +64,9 @@
 	function handleDeleteFloor(id: string) {
 		if (floorState.floors.length <= 1) return;
 		showConfirm('Delete this floor and all its access points?', () => {
+			if (floorState.floors.length <= 1 || !floorState.floors.some((f) => f.id === id)) return;
 			pushState();
-			apState.aps = apState.aps.filter((ap) => ap.floorId !== id);
+			clearFloorAps(id);
 			removeFloor(id);
 			scheduleSave();
 		});
@@ -85,72 +88,33 @@
 							editingFloorId = null;
 						}
 					}}
-					autofocus
+					bind:this={renameInput}
 				/>
 			{:else}
-				<button
-					class="floor-pill"
-					class:active={floor.id === floorState.currentFloorId}
-					onclick={() => switchFloor(floor.id)}
-					ondblclick={() => startRenameFloor(floor.id, floor.name)}
-					title={t('Click to switch, double-click to rename')}
-				>
-					{floor.name}
+				<div class="floor-pill" class:active={floor.id === floorState.currentFloorId}>
+					<button
+						class="floor-label"
+						aria-pressed={floor.id === floorState.currentFloorId}
+						onclick={() => switchFloor(floor.id)}
+						ondblclick={() => startRenameFloor(floor.id, floor.name)}
+						onkeydown={(e) => {
+							if (e.key === 'F2') startRenameFloor(floor.id, floor.name);
+						}}
+						title={t('Click to switch, double-click to rename')}
+					>{floor.name}</button>
 					{#if floor.id === floorState.currentFloorId && floorState.floors.length > 1}
 						{#if floorState.floors.indexOf(floor) > 0}
-							<span
-								class="floor-action"
-								role="button"
-								tabindex="0"
-								onclick={(e) => {
-									e.stopPropagation();
-									moveFloor(floor.id, -1);
-								}}
-								onkeydown={(e) => {
-									if (e.key === 'Enter' || e.key === ' ') {
-										e.preventDefault();
-										e.stopPropagation();
-										moveFloor(floor.id, -1);
-									}
-								}}>&#9664;</span
-							>
+							<button class="floor-action" aria-label={t('Move floor left')}
+								onclick={() => moveFloor(floor.id, -1)}>&#9664;</button>
 						{/if}
 						{#if floorState.floors.indexOf(floor) < floorState.floors.length - 1}
-							<span
-								class="floor-action"
-								role="button"
-								tabindex="0"
-								onclick={(e) => {
-									e.stopPropagation();
-									moveFloor(floor.id, 1);
-								}}
-								onkeydown={(e) => {
-									if (e.key === 'Enter' || e.key === ' ') {
-										e.preventDefault();
-										e.stopPropagation();
-										moveFloor(floor.id, 1);
-									}
-								}}>&#9654;</span
-							>
+							<button class="floor-action" aria-label={t('Move floor right')}
+								onclick={() => moveFloor(floor.id, 1)}>&#9654;</button>
 						{/if}
-						<span
-							class="floor-action delete"
-							role="button"
-							tabindex="0"
-							onclick={(e) => {
-								e.stopPropagation();
-								handleDeleteFloor(floor.id);
-							}}
-							onkeydown={(e) => {
-								if (e.key === 'Enter' || e.key === ' ') {
-									e.preventDefault();
-									e.stopPropagation();
-									handleDeleteFloor(floor.id);
-								}
-							}}>&times;</span
-						>
+						<button class="floor-action delete" aria-label={t('Delete floor')}
+							onclick={() => handleDeleteFloor(floor.id)}>&times;</button>
 					{/if}
-				</button>
+				</div>
 			{/if}
 		{/each}
 		<button class="floor-pill add" onclick={handleAddFloor} aria-label={t('Add floor')}>+</button>
@@ -221,6 +185,23 @@
 		border-color: var(--accent-primary-dim);
 		color: var(--accent-primary);
 	}
+
+	div.floor-pill {
+		display: flex;
+		align-items: center;
+		padding: 0;
+	}
+
+	.floor-label, .floor-action {
+		border: 0;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		cursor: pointer;
+	}
+
+	.floor-label { padding: 4px 10px; }
+	.floor-action:last-child { margin-right: 6px; }
 
 	.floor-action {
 		margin-left: 2px;

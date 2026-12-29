@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { replacePlanUrl } from '$state/floorplan-urls.js';
 	import { fade, fly, slide } from 'svelte/transition';
 	import Button from '$components/shared/Button.svelte';
 	import Icon from '$components/shared/Icon.svelte';
@@ -6,7 +7,9 @@
 	import { motionDuration } from '$lib/motion.js';
 	import { addFloor, floorState, getFloor, switchFloor } from '$state/floor-state.svelte.js';
 	import { pushState } from '$state/history.svelte.js';
-	import { scheduleSave } from '$state/persistence.svelte.js';
+	import { forgetFloorplan, scheduleSave } from '$state/persistence.svelte.js';
+	import { forgetInterior } from '$state/ap-interior.js';
+	import { invalidateSolverMaskCache } from '$state/floor-mask.js';
 
 	let {
 		open = $bindable(false),
@@ -69,6 +72,10 @@
 		return value == null ? value : (JSON.parse(JSON.stringify(value)) as T);
 	}
 
+	function cloneWithFreshIds<T extends { id: string }>(items: readonly T[]): T[] {
+		return clone(items).map((item) => ({ ...item, id: crypto.randomUUID() }));
+	}
+
 	function handleCopy() {
 		const from = source;
 		if (!from) return;
@@ -77,16 +84,19 @@
 		if (!to) return;
 
 		if (copyPlan) {
-			to.floorplanUrl = from.floorplanUrl;
+			replacePlanUrl(to, from.floorplanUrl, floorState.floors);
 			to.floorplanScale = from.floorplanScale;
 			to.floorplanOffsetX = from.floorplanOffsetX;
 			to.floorplanOffsetY = from.floorplanOffsetY;
 			to.calibration = clone(from.calibration);
 			to.floorplanBoundary = clone(from.floorplanBoundary);
+			if (!from.floorplanUrl) {
+				void forgetFloorplan(to.id);
+			}
 		}
 		if (copyWalls) {
-			to.walls = clone(from.walls ?? []);
-			to.columns = clone(from.columns ?? []);
+			to.walls = cloneWithFreshIds(from.walls ?? []);
+			to.columns = cloneWithFreshIds(from.columns ?? []);
 			to.wallMask = clone(from.wallMask);
 			to.materialMask = clone(from.materialMask);
 			to.roomTypeMask = clone(from.roomTypeMask);
@@ -99,10 +109,15 @@
 			to.planningArea = clone(from.planningArea);
 		}
 		if (copySurfaces) {
-			to.surfaces = clone(from.surfaces ?? []);
+			to.surfaces = cloneWithFreshIds(from.surfaces ?? []);
 		}
 		if (copyNotes) {
-			to.notes = clone(from.notes ?? []);
+			to.notes = cloneWithFreshIds(from.notes ?? []);
+		}
+
+		if (copyWalls || copyPlanningArea) {
+			forgetInterior(to.id);
+			invalidateSolverMaskCache();
 		}
 
 		switchFloor(to.id);

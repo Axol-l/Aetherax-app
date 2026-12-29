@@ -38,7 +38,16 @@ export function edgesOf(walls: readonly ReflectingWall[], heightWu = 0): Diffrac
 			}
 		}
 	});
-	return [...byPoint.values()];
+	return [...byPoint.values()].filter(({ x, y, wallIndices }) => {
+		if (wallIndices?.length !== 2) return true;
+		// Only opposite, parallel legs are a continuation. Keep corners and T junctions.
+		const a = walls[wallIndices[0]!]!;
+		const b = walls[wallIndices[1]!]!;
+		const ax = a.ax + a.bx - 2 * x, ay = a.ay + a.by - 2 * y;
+		const bx = b.ax + b.bx - 2 * x, by = b.ay + b.by - 2 * y;
+		const dot = ax * bx + ay * by;
+		return dot >= 0 || Math.abs(ax * by - ay * bx) > -dot * 1e-9;
+	});
 }
 
 /**
@@ -47,12 +56,12 @@ export function edgesOf(walls: readonly ReflectingWall[], heightWu = 0): Diffrac
  *   ν = h·√( 2(d₁+d₂) / (λ·d₁·d₂) )
  *   L = 6.9 + 20·log₁₀( √((ν−0.1)²+1) + ν − 0.1 )
  *
- * ν ≤ −0.8、路径长度或波长非正时返回 0。
+ * ν ≤ −0.78、路径长度或波长非正时返回 0。
  */
 export function knifeEdgeLossDb(clearance: number, d1: number, d2: number, wavelength: number): number {
 	if (!(d1 > 0) || !(d2 > 0) || !(wavelength > 0)) return 0;
 	const v = clearance * Math.sqrt((2 * (d1 + d2)) / (wavelength * d1 * d2));
-	if (v <= -0.8) return 0;
+	if (v <= -0.78) return 0;
 	return 6.9 + 20 * Math.log10(Math.sqrt((v - 0.1) ** 2 + 1) + v - 0.1);
 }
 

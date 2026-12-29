@@ -141,10 +141,43 @@ describe('persistence', () => {
 
 		it('removes a record it cannot read at all', async () => {
 			storage.set(PROJECT_KEY, JSON.stringify({ version: DOCUMENT_VERSION }));
+			storage.set(`${FLOORPLAN_KEY}:orphan`, 'data:image/png;base64,abc');
 
 			await expect(restoreFromStorage()).resolves.toBe(false);
 
 			expect(storage.has(PROJECT_KEY)).toBe(false);
+			expect(storage.has(`${FLOORPLAN_KEY}:orphan`)).toBe(false);
+		});
+	});
+
+	describe('saveNow', () => {
+		it('persists data: URL floorplans and prunes orphan underlay keys', async () => {
+			const { floorState } = await import('./floor-state.svelte.js');
+			const floorId = floorState.floors[0]!.id;
+			floorState.floors[0]!.floorplanUrl = 'data:image/png;base64,AAAA';
+			storage.set(`${FLOORPLAN_KEY}:stale-floor`, 'data:image/png;base64,OLD');
+
+			await saveNow();
+
+			expect(storage.get(`${FLOORPLAN_KEY}:${floorId}`)).toBe('data:image/png;base64,AAAA');
+			expect(storage.has(`${FLOORPLAN_KEY}:stale-floor`)).toBe(false);
+			floorState.floors[0]!.floorplanUrl = null;
+		});
+
+		it('does not claim Project saved when storage throws', async () => {
+			appState.savedNotice = null;
+			const broken = globalThis.localStorage;
+			const origSetItem = broken.setItem;
+			broken.setItem = () => {
+				throw new Error('QuotaExceededError');
+			};
+			try {
+				await saveNow();
+			} finally {
+				broken.setItem = origSetItem;
+			}
+			expect(appState.savedNotice).toBeNull();
+			expect(appState.storageNotice).toMatch(/could not be saved/i);
 		});
 	});
 });

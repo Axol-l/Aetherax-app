@@ -42,8 +42,13 @@ function phyStandardForAp(ap: HeatmapAp | undefined): PhyStandard {
 }
 import type { DecodedWallMask } from '../mask-codec.js';
 import { computeBuildingInterior } from '../morphology.js';
-import type { WallMaterialId } from '$lib/domain/materials.js';
-import { getMaterialDbTable, getFlatAttenuation, getCrossPolarizationRatio } from '$lib/domain/materials.js';
+import type { WallMaterial, WallMaterialId } from '$lib/domain/materials.js';
+import {
+	getCustomMaterials,
+	getMaterialDbTable,
+	getFlatAttenuation,
+	getCrossPolarizationRatio
+} from '$lib/domain/materials.js';
 import type { Band } from '@aetherax/channels';
 import { channelInterferenceWeight } from '@aetherax/channels';
 import { crossFloorSegments, pointAlong, slabIsVoid } from '$lib/rf/cross-floor.js';
@@ -65,8 +70,8 @@ import { cMul, linearPolarizationPower, pathPhase, sinrDb, type Complex } from '
 import { diffractionPaths, bandWavelengthM, edgesOf, type DiffractionEdge } from '../../rf/diffraction.js';
 import { rayWallLossDb } from '../../rf/wall-crossings.js';
 import { diffuseLevelDb } from '../../rf/scattering.js';
-import { productionDirectGpu, type ProductionDirectInput } from '../../gpu/production-direct.js';
-import { pathLossN } from '../../rf/propagation.js';
+import type { ProductionDirectInput } from '../../gpu/production-direct.js';
+import { pathLossN, setPathLossN } from '../../rf/propagation.js';
 import { estimatedPhyRateMbps, estimatedThroughputMbps, maxPhyRateMbps, phyStandardForWifiStandard, sinrToMcs, type PhyStandard } from '../../rf/mcs.js';
 import { findModel } from '$lib/data/ap-models.js';
 import { columnLossDelta, type ColumnObstacle } from '../../rf/columns.js';
@@ -259,9 +264,11 @@ export interface HeatmapInput {
 	reflectingWalls?: ReflectingWall[];
 	columns?: ColumnObstacle[];
 	wallHeightM?: number;
+	clientHeightM?: number;
 	metric?: 'rssi' | 'sinr' | 'rate';
 	receiverPolarizationAngleDeg?: number;
 	pathLossExponent?: number;
+	customMaterials?: WallMaterial[];
 }
 
 export interface HeatmapProbe {
@@ -324,6 +331,8 @@ export class HeatmapLayer implements Layer {
 	worldUnitsPerMeter = 32.8; // 由 getEffectiveWupm() 更新
 	/** 当前楼层墙高，单位米；一维漫散射积分用它把墙长换算成面积。 */
 	wallHeightM = 3;
+	/** 客户端手持高度，单位米；用于将 (apZ - clientHeight) - deckTop 还原为 apZ - deckTop 判定穿甲板。 */
+	clientHeightM = 1.5;
 	/** 使用 V/H 复场相干合成；关闭时退回旧的功率相加。 */
 	coherent = true;
 	/**
@@ -360,7 +369,6 @@ export class HeatmapLayer implements Layer {
 	private gpuDirect: { key: string; levels: Float32Array; apCount: number; pixels: number } | null =
 		null;
 	private gpuDirectPending = '';
-	private gpuDirectUnavailable = false;
 	/**
 	 * GPU 直射场默认关闭：首次创建 device/pipeline/shader 的同步初始化在部分
 	 * Intel 驱动上会让打开热力图停顿数秒，而当前直射项只占热力图总耗时的一部分。
@@ -371,16 +379,14 @@ export class HeatmapLayer implements Layer {
 	gpuDirectMinPixels = 120_000;
 
 	private scheduleGpuDirect(input: ProductionDirectInput, key: string): void {
-		if (!this.gpuDirectEnabled || this.gpuDirectUnavailable) return;
+		if (!this.gpuDirectEnabled) return;
 		if (this.gpuDirect?.key === key || this.gpuDirectPending === key) return;
 		this.gpuDirectPending = key;
-		void productionDirectGpu(input)
+		void import('../../gpu/production-direct.js')
+			.then(({ productionDirectGpu }) => productionDirectGpu(input))
 			.then((result) => {
 				this.gpuDirectPending = '';
-				if (!result) {
-					this.gpuDirectUnavailable = true;
-					return;
-				}
+				if (!result) return;
 				this.gpuDirect = {
 					key,
 					levels: result.dbm,
@@ -395,7 +401,6 @@ export class HeatmapLayer implements Layer {
 			})
 			.catch(() => {
 				this.gpuDirectPending = '';
-				this.gpuDirectUnavailable = true;
 			});
 	}
 	worker: Worker | null = null;
@@ -414,7 +419,7 @@ export class HeatmapLayer implements Layer {
 	}
 
 	private workerRequestId = 0;
-	private workerJobs = new Map<number, string>();
+	private workerJobs = new Map<number, { key: string; floorId: string }>();
 	private workerTimer: ReturnType<typeof setTimeout> | null = null;
 	private workerDebounce: ReturnType<typeof setTimeout> | null = null;
 	private warnedNoWorker = false;
@@ -427,6 +432,48 @@ export class HeatmapLayer implements Layer {
 	private workerBusy = false;
 	private loadingVisible = false;
 	private queuedWorker: { key: string; input: HeatmapInput } | null = null;
+
+	/** 释放 Worker、定时器和离屏缓存，避免组件卸载后泄漏。 */
+	destroy(): void {
+		if (this.workerTimer) {
+			clearTimeout(this.workerTimer);
+			this.workerTimer = null;
+		}
+		if (this.workerDebounce) {
+			clearTimeout(this.workerDebounce);
+			this.workerDebounce = null;
+		}
+		if (this.fadeRaf && typeof cancelAnimationFrame === 'function') {
+			cancelAnimationFrame(this.fadeRaf);
+			this.fadeRaf = 0;
+		}
+		if (this.worker) {
+			this.worker.onmessage = null;
+			this.worker.onerror = null;
+			this.worker.terminate();
+			this.worker = null;
+		}
+		this.workerJobs.clear();
+		this.queuedWorker = null;
+		this.pendingWorkerKey = '';
+		this.cacheEntries.clear();
+		this.cache = null;
+		this.previousCache = null;
+		this.probeData = null;
+	}
+
+	private putCacheEntry(
+		key: string,
+		entry: { canvas: HeatmapImage; x0: number; y0: number; texel: number }
+	): void {
+		this.cacheEntries.delete(key);
+		this.cacheEntries.set(key, { ...entry, probeData: this.probeData });
+		while (this.cacheEntries.size > HeatmapLayer.MAX_CACHE_ENTRIES) {
+			const oldest = this.cacheEntries.keys().next().value;
+			if (oldest === undefined) break;
+			this.cacheEntries.delete(oldest);
+		}
+	}
 
 	private flushQueuedWorker(): void {
 		const queued = this.queuedWorker;
@@ -443,7 +490,8 @@ export class HeatmapLayer implements Layer {
 		this.setWorkerBusy(true);
 		if (showLoading) this.setLoading(true);
 		this.pendingWorkerKey = key;
-		this.workerJobs.set(id, key);
+		const jobFloorId = this.floorId;
+		this.workerJobs.set(id, { key, floorId: jobFloorId });
 		if (this.workerTimer) clearTimeout(this.workerTimer);
 		// Five APs with reflections take longer than one; do not turn a slow worker
 		// into a synchronous main-thread fallback after eight seconds.
@@ -451,13 +499,19 @@ export class HeatmapLayer implements Layer {
 		this.workerTimer = setTimeout(() => {
 			if (this.pendingWorkerKey === key) {
 				console.warn(
-					`[heatmap] worker timed out after ${workerTimeoutMs / 1000} s, falling back to CPU`
+					`[heatmap] worker timed out after ${workerTimeoutMs / 1000} s, terminating worker`
 				);
 				this.setWorkerBusy(false);
-			this.setLoading(false);
+				this.setLoading(false);
 				this.queuedWorker = null;
-				// Keep the worker and the previous raster. A synchronous CPU fallback
-				// here would freeze the main thread for the same long calculation.
+				// 终止卡死的 Worker，避免下一帧按原 key 再次向同一个卡死线程无限重排。
+				if (this.worker) {
+					this.worker.onmessage = null;
+					this.worker.onerror = null;
+					this.worker.terminate();
+					this.worker = null;
+				}
+				this.workerJobs.clear();
 				this.pendingWorkerKey = '';
 				this.cacheKey = '';
 				this.onGenerated?.();
@@ -512,9 +566,10 @@ export class HeatmapLayer implements Layer {
 			debug(
 				`[heatmap-worker] id=${id} key=${key.slice(-18)} pixels=${pixels?.byteLength ?? 0} colored=${colored ?? 0} walls=${wallCount ?? 0} wupm=${wupm ?? 0} h=${wallHeightM ?? 0} surfaces=${surfaceCount ?? 0} at ${x0},${y0} texel=${texel}`
 			);
+			const job = this.workerJobs.get(id);
 			this.workerJobs.delete(id);
-			// A late result for an older key must not become the current raster.
-			if (key !== this.pendingWorkerKey) {
+			// A late result for an older key or previous floor must not become the current raster.
+			if (key !== this.pendingWorkerKey || (job && job.floorId !== this.floorId)) {
 				this.flushQueuedWorker();
 				return;
 			}
@@ -537,14 +592,17 @@ export class HeatmapLayer implements Layer {
 				0,
 				0
 			);
+			const hasNewerQueued = this.queuedWorker !== null && this.queuedWorker.key !== key;
 			this.beginFade();
 			this.cache = canvas;
 			this.cacheX0 = x0;
 			this.cacheY0 = y0;
 			this.cacheTexel = texel;
 			this.cacheFloorId = this.floorId;
-			this.cacheKey = key;
-			this.cacheEntries.set(key, { canvas, x0, y0, texel });
+			// 若已有更新的排队任务，保留 this.cacheKey 为最新键，避免 flushQueuedWorker 误判跳过。
+			if (!hasNewerQueued) {
+				this.cacheKey = key;
+			}
 			const probeLevels = event.data.probeLevels;
 			const probeMcs = event.data.probeMcs;
 			this.probeData =
@@ -561,6 +619,7 @@ export class HeatmapLayer implements Layer {
 							widthMhz: event.data.probeWidthMhz ?? 20
 						}
 					: null;
+			this.putCacheEntry(key, { canvas, x0, y0, texel });
 			// The wall editor can finish a frame between the message and the callback;
 			// queue one more repaint so the worker raster is guaranteed to be seen.
 			this.onGenerated?.();
@@ -576,6 +635,7 @@ export class HeatmapLayer implements Layer {
 				clearTimeout(this.workerTimer);
 				this.workerTimer = null;
 			}
+			this.worker?.terminate();
 			this.worker = null;
 			this.workerJobs.clear();
 			this.cacheKey = '';
@@ -585,7 +645,7 @@ export class HeatmapLayer implements Layer {
 	/** 已生成的热力图按完整输入键缓存，切换楼层再切回来时直接复用。 */
 	private cacheEntries = new Map<
 		string,
-		{ canvas: HeatmapImage; x0: number; y0: number; texel: number }
+		{ canvas: HeatmapImage; x0: number; y0: number; texel: number; probeData: HeatmapLayer['probeData'] }
 	>();
 	private static readonly MAX_CACHE_ENTRIES = 12;
 	/** `cache` 在世界坐标中的原点位置，以及每个纹素对应的世界坐标单位数。 */
@@ -622,6 +682,7 @@ export class HeatmapLayer implements Layer {
 	/** Antenna edits must not be able to reuse a raster under a stale key. */
 	invalidateRasterCache(): void {
 		this.cacheEntries.clear();
+		this.probeData = null;
 		this.cache = null;
 		this.previousCache = null;
 		this.cacheKey = '';
@@ -663,14 +724,21 @@ export class HeatmapLayer implements Layer {
 			reflectingWalls: this.reflectingWalls.map((wall) => ({ ...wall })),
 			columns: this.columnObstacles.map((column) => ({ ...column })),
 			wallHeightM: this.wallHeightM,
+			clientHeightM: this.clientHeightM,
 			metric: this.metric,
 			receiverPolarizationAngleDeg: this.receiverPolarizationAngleDeg,
-			pathLossExponent: pathLossN()
+			pathLossExponent: pathLossN(),
+			customMaterials: getCustomMaterials().map((m) => ({
+				...m,
+				dbPerMeter: { ...m.dbPerMeter },
+				color: [...m.color] as [number, number, number]
+			}))
 		};
 	}
 
 	ensureGenerated(): void {
 		if (this.aps.length === 0) {
+			this.probeData = null;
 			this.cache = null;
 			this.cacheKey = '';
 			return;
@@ -689,6 +757,7 @@ export class HeatmapLayer implements Layer {
 		const cached = this.cacheEntries.get(key);
 		if (cached) {
 			this.cache = cached.canvas;
+			this.probeData = cached.probeData;
 			this.cacheX0 = cached.x0;
 			this.cacheY0 = cached.y0;
 			this.cacheTexel = cached.texel;
@@ -735,6 +804,7 @@ export class HeatmapLayer implements Layer {
 			this.warnedNoWorker = true;
 			console.warn('[heatmap] worker unavailable; generating synchronously on the main thread');
 		}
+		this.probeData = null;
 		const generated = this.generateWorld();
 		if (generated) this.beginFade();
 		this.cache = generated?.canvas ?? null;
@@ -743,17 +813,12 @@ export class HeatmapLayer implements Layer {
 		this.cacheTexel = generated?.texel ?? TEXEL_FINE;
 		this.cacheFloorId = this.floorId;
 		if (generated) {
-			this.cacheEntries.set(key, {
+			this.putCacheEntry(key, {
 				canvas: generated.canvas,
 				x0: generated.x0,
 				y0: generated.y0,
 				texel: generated.texel
 			});
-			while (this.cacheEntries.size > HeatmapLayer.MAX_CACHE_ENTRIES) {
-				const oldest = this.cacheEntries.keys().next().value;
-				if (oldest === undefined) break;
-				this.cacheEntries.delete(oldest);
-			}
 		}
 		// 计时：一次生成会遍历整个平面，且发生在手势结束的那一帧，卡顿最易被感知。
 		debug(`[heatmap] ${generated ? 'generated' : 'skipped'} in ${Math.round(performance.now() - started)} ms`);
@@ -768,6 +833,8 @@ export class HeatmapLayer implements Layer {
 	): { canvas: HTMLCanvasElement; x0: number; y0: number; texel: number } | null {
 		if (input.aps.length === 0) return null;
 
+		const savedProbe = this.probeData;
+		this.probeData = null;
 		const savedAps = this.aps;
 		const savedMask = this.wallMask;
 		const savedMaterial = this.materialMap;
@@ -780,6 +847,13 @@ export class HeatmapLayer implements Layer {
 		const savedClip = this.clipPolygon;
 		const savedClipStrict = this.clipStrict;
 		const savedGpuEnabled = this.gpuDirectEnabled;
+		const savedReflectingWalls = this.reflectingWalls;
+		const savedColumns = this.columnObstacles;
+		const savedWallHeightM = this.wallHeightM;
+		const savedClientHeightM = this.clientHeightM;
+		const savedMetric = this.metric;
+		const savedRxPol = this.receiverPolarizationAngleDeg;
+		const savedN = pathLossN();
 
 		try {
 			this.gpuDirectEnabled = false;
@@ -795,10 +869,22 @@ export class HeatmapLayer implements Layer {
 			this.surfaces = input.surfaces ?? [];
 			this.clipPolygon = input.clipPolygon ?? null;
 			this.clipStrict = input.clipStrict ?? false;
+			if (input.reflectingWalls !== undefined) this.reflectingWalls = input.reflectingWalls;
+			if (input.columns !== undefined) this.columnObstacles = input.columns;
+			if (input.wallHeightM !== undefined) this.wallHeightM = input.wallHeightM;
+			if (input.clientHeightM !== undefined) this.clientHeightM = input.clientHeightM;
+			if (input.metric !== undefined) this.metric = input.metric;
+			if (input.receiverPolarizationAngleDeg !== undefined) {
+				this.receiverPolarizationAngleDeg = input.receiverPolarizationAngleDeg;
+			}
+			if (input.pathLossExponent && input.pathLossExponent > 0) {
+				setPathLossN(input.pathLossExponent);
+			}
 			// 使用完整分辨率：瓦片是静态对比图，不涉及拖拽。
 			this.isDragging = false;
 			return this.generateWorld();
 		} finally {
+			if (this.cache) this.probeData = savedProbe;
 			this.aps = savedAps;
 			this.wallMask = savedMask;
 			this.materialMap = savedMaterial;
@@ -811,6 +897,13 @@ export class HeatmapLayer implements Layer {
 			this.clipPolygon = savedClip;
 			this.clipStrict = savedClipStrict;
 			this.gpuDirectEnabled = savedGpuEnabled;
+			this.reflectingWalls = savedReflectingWalls;
+			this.columnObstacles = savedColumns;
+			this.wallHeightM = savedWallHeightM;
+			this.clientHeightM = savedClientHeightM;
+			this.metric = savedMetric;
+			this.receiverPolarizationAngleDeg = savedRxPol;
+			setPathLossN(savedN);
 		}
 	}
 
@@ -948,16 +1041,16 @@ export class HeatmapLayer implements Layer {
 			this.aps
 				.map(
 					(ap) =>
-						`${ap.id}:${snap(ap.x)}:${snap(ap.y)}:${ap.interferenceRadius}:${ap.band}:${ap.channelWidth}:${ap.power}:${ap.verticalOffset ?? 0}:${ap.floorDbPerMeter ?? 0}:${ap.floorThickness ?? 0}:` +
+						`${ap.id}:${snap(ap.x)}:${snap(ap.y)}:${ap.interferenceRadius}:${ap.band}:${ap.channelWidth}:${ap.assignedChannel ?? ''}:${ap.modelId ?? ''}:${ap.power}:${ap.verticalOffset ?? 0}:${ap.floorDbPerMeter ?? 0}:${ap.floorThickness ?? 0}:` +
 						// 完整的天线方向图，由 `antennaSignature` 统一列明其依赖：安装朝向变化会改变画面。
 						antennaSignature(ap) +
-						// 路径在楼板处拆分时还需接入点本层的掩码：编辑该层墙体同样会改变本图。
+						// 路径在楼板处拆分时还需接入点本层的掩码与空洞：编辑该层墙体/材质/空洞同样会改变本图。
 						(ap.crossFloor
-							? `:cf${ap.crossFloor.mask.width}x${ap.crossFloor.mask.height}@${ap.crossFloor.mask.originX},${ap.crossFloor.mask.originY}:${ap.crossFloor.sourceT.toFixed(4)},${ap.crossFloor.targetT.toFixed(4)}:${ap.crossFloor.defaultMaterial}`
+							? `:cf${ap.crossFloor.mask.width}x${ap.crossFloor.mask.height}@${ap.crossFloor.mask.originX},${ap.crossFloor.mask.originY}:${maskContentSignature(ap.crossFloor.mask)}:${maskSignature(ap.crossFloor.materialMap)}:${maskSignature(ap.crossFloor.slabRoomType?.data ?? null)}:${ap.crossFloor.slabT ?? 0}:${ap.crossFloor.sourceT.toFixed(4)},${ap.crossFloor.targetT.toFixed(4)}:${ap.crossFloor.defaultMaterial}`
 							: '')
 				)
 				.join('|') +
-			`|floor:${this.rssiFloor}|metric:${this.metric}|rxpol:${this.receiverPolarizationAngleDeg}|n:${pathLossN()}|t:${this.isDragging ? 'c' : 'f'}` +
+			`|floor:${this.rssiFloor}|metric:${this.metric}|rxpol:${this.receiverPolarizationAngleDeg}|ch:${this.clientHeightM}|n:${pathLossN()}|t:${this.isDragging ? 'c' : 'f'}` +
 			`|id:${this.floorId}` +
 			`|wm:${this.wallMask?.width ?? 0}x${this.wallMask?.height ?? 0}:${this.wallMask?.originX ?? 0},${this.wallMask?.originY ?? 0}` +
 			// 掩码对象本身，而不仅是其几何尺寸：同尺寸替换掩码时，缓存中的衰减场也会随之失效。
@@ -1140,7 +1233,8 @@ export class HeatmapLayer implements Layer {
 							this.wallMask.originX,
 							this.wallMask.originY,
 							bandTag,
-							FIELD_MARGIN_FACTOR
+							FIELD_MARGIN_FACTOR,
+							this.defaultMaterial
 						)
 					: null
 			);
@@ -1160,8 +1254,9 @@ export class HeatmapLayer implements Layer {
 							fast,
 							cf.mask.originX,
 							cf.mask.originY,
-							`${ap.band}:src:${cf.mask.width}x${cf.mask.height}@${cf.mask.originX},${cf.mask.originY}`,
-							FIELD_MARGIN_FACTOR
+							`${ap.band}:src:${cf.mask.width}x${cf.mask.height}@${cf.mask.originX},${cf.mask.originY}:${maskContentSignature(cf.mask)}:${maskSignature(cf.materialMap)}:${cf.defaultMaterial}`,
+							FIELD_MARGIN_FACTOR,
+							cf.defaultMaterial
 						)
 					: null
 			);
@@ -1215,7 +1310,6 @@ export class HeatmapLayer implements Layer {
 		const sameBand = bands.every((band) => band === gpuBand);
 		if (
 			this.gpuDirectEnabled &&
-			!this.gpuDirectUnavailable &&
 			this.wallMask &&
 			this.surfaces.length === 0 &&
 			cols * rows >= this.gpuDirectMinPixels &&
@@ -1249,7 +1343,7 @@ export class HeatmapLayer implements Layer {
 					materialDb: matDbByBand.get(gpuBand!) ?? getMaterialDbTable(gpuBand!),
 					fallbackDb: defaultDbByBand.get(gpuBand!) ?? 0,
 					defaultMaterialId: this.defaultMaterial,
-					stride: 2
+					stride: this.columnObstacles.length ? 1 : 2
 				}
 			};
 			this.scheduleGpuDirect(input, gpuKey);
@@ -1382,8 +1476,9 @@ export class HeatmapLayer implements Layer {
 				if (strictOutline) {
 					if (!pointInPolygon(wx, wy, strictOutline)) continue;
 				} else if (outline || interior) {
-					let inOutline = true;
-					let inInterior = true;
+					// 取并集：只要存在轮廓或室内之一包含该点即绘制，缺省为 false 避免缺一项时永不裁剪。
+					let inOutline = false;
+					let inInterior = false;
 					if (outline) inOutline = pointInPolygon(wx, wy, outline);
 					if (interior && maskForClip) {
 						const ix = Math.round(wx - maskForClip.originX);
@@ -1442,6 +1537,20 @@ export class HeatmapLayer implements Layer {
 							relativePathLossDb(dWu * metersPerWorldUnit) -
 							floorDbThickness[i]!;
 						wallLoss = Math.max(0, cpuBase - gpuBase);
+						if (this.columnObstacles.length) {
+							const band = bands[i]!;
+							const delta = columnLossDelta(
+								this.columnObstacles,
+								{ x: apX[i]!, y: apY[i]! },
+								{ x: wx, y: wy },
+								band,
+								matDbByBand.get(band) ?? getMaterialDbTable(band),
+								this.worldUnitsPerMeter,
+								wallLoss
+							);
+							wallLoss += delta;
+							level -= delta;
+						}
 					}
 
 					/*
@@ -1454,7 +1563,12 @@ export class HeatmapLayer implements Layer {
 					// 接入点与站在甲板上的客户端之间隔着楼板时，路径需穿过该板，按板自身的衰减计算。
 					// 以 `liftWu` 为前置条件，因为大多数纹素不在任何甲板上。
 					if (liftWu > 0) {
-						const deck = deckCrossing(surfaces, wx, wy, gap / surfaceScale);
+						const deck = deckCrossing(
+							surfaces,
+							wx,
+							wy,
+							gap / surfaceScale + this.clientHeightM
+						);
 						if (deck) level -= deck.lossDb;
 					}
 
@@ -1505,14 +1619,15 @@ export class HeatmapLayer implements Layer {
 								stride
 							);
 							// Columns have real geometry; replace the raster's one-shot
-							// material loss with the actual chord and incidence angle.
+							// material loss with the actual chord.
 							wallLoss += columnLossDelta(
 								this.columnObstacles,
 								{ x: apX[i]!, y: apY[i]! },
 								{ x: wx, y: wy },
 								band,
 								materialDb,
-								this.worldUnitsPerMeter
+								this.worldUnitsPerMeter,
+								wallLoss
 							);
 						} else {
 							wallLoss = lookupAtten(field, wx, wy);
@@ -1786,9 +1901,11 @@ export class HeatmapLayer implements Layer {
 						const scattered = diffuseLevelDb({
 							apRefDb: apRefDb[i]!,
 							pathLengthM: d1M + d2M,
+							d1M,
+							d2M,
 							antennaLossDb: antennaRayLossDb(
 								apProfiles[i]!,
-								sample.z - gap,
+								gap - sample.z,
 								sample.x - apX[i]!,
 								sample.y - apY[i]!
 							),
@@ -1869,7 +1986,7 @@ export class HeatmapLayer implements Layer {
 								path.lossDb -
 								antennaRayLossDb(
 									apProfiles[i]!,
-									path.z - gap,
+									gap - path.z,
 									path.x - apX[i]!,
 									path.y - apY[i]!
 								);
@@ -1878,7 +1995,7 @@ export class HeatmapLayer implements Layer {
 								if (this.coherent) {
 									addField(
 										i,
-										10 ** (diffracted / 10),
+										diffractionGate * 10 ** (diffracted / 10),
 										pathPhase(
 											(path.d1 + path.d2) * metersPerWorldUnit,
 											BAND_FREQUENCY_GHZ[bands[i]!] * 1e9

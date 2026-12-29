@@ -37,7 +37,10 @@ export async function prepareSvgForDetection(url: string): Promise<HTMLImageElem
 						URL.revokeObjectURL(cleanUrl);
 						resolve(img);
 					};
-					img.onerror = reject;
+					img.onerror = (err) => {
+						URL.revokeObjectURL(cleanUrl);
+						reject(err);
+					};
 					img.src = cleanUrl;
 				});
 			}
@@ -54,10 +57,11 @@ export async function prepareSvgForDetection(url: string): Promise<HTMLImageElem
 }
 
 export function detectBoundary(image: HTMLImageElement): BoundaryResult | null {
+	if (image.naturalWidth <= 0 || image.naturalHeight <= 0) return null;
 	const maxDim = 400;
 	const scale = Math.min(1, maxDim / Math.max(image.naturalWidth, image.naturalHeight));
-	const w = Math.round(image.naturalWidth * scale);
-	const h = Math.round(image.naturalHeight * scale);
+	const w = Math.max(1, Math.round(image.naturalWidth * scale));
+	const h = Math.max(1, Math.round(image.naturalHeight * scale));
 
 	const canvas = document.createElement('canvas');
 	canvas.width = w;

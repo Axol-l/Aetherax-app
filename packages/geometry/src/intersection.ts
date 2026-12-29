@@ -5,7 +5,7 @@ import { euclidean } from './distance.js';
 
 // 判断两个圆是否重叠
 export function circlesOverlap(a: Circle, b: Circle): boolean {
-	return euclidean(a.center, b.center) < a.radius + b.radius;
+	return a.radius > 0 && b.radius > 0 && euclidean(a.center, b.center) < a.radius + b.radius;
 }
 
 // 计算两个圆的重叠面积
@@ -14,7 +14,7 @@ export function circleOverlapArea(a: Circle, b: Circle): number {
 	const r1 = a.radius;
 	const r2 = b.radius;
 
-	if (d >= r1 + r2) {
+	if (!(r1 > 0 && r2 > 0) || d >= r1 + r2) {
 		return 0;
 	}
 
@@ -30,8 +30,9 @@ export function circleOverlapArea(a: Circle, b: Circle): number {
 	const r2sq = r2 * r2;
 	const dsq = d * d;
 
-	const alpha = Math.acos((dsq + r1sq - r2sq) / (2 * d * r1));
-	const beta = Math.acos((dsq + r2sq - r1sq) / (2 * d * r2));
+	const angle = (cos: number) => Math.acos(Math.max(-1, Math.min(1, cos)));
+	const alpha = angle((dsq + r1sq - r2sq) / (2 * d * r1));
+	const beta = angle((dsq + r2sq - r1sq) / (2 * d * r2));
 
 	return (
 		r1sq * alpha + r2sq * beta - (r1sq * Math.sin(2 * alpha)) / 2 - (r2sq * Math.sin(2 * beta)) / 2
@@ -40,7 +41,7 @@ export function circleOverlapArea(a: Circle, b: Circle): number {
 
 // 判断点是否在圆内
 export function pointInCircle(p: Point, c: Circle): boolean {
-	return euclidean(p, c.center) <= c.radius;
+	return c.radius > 0 && euclidean(p, c.center) <= c.radius;
 }
 
 // 判断点是否在矩形内

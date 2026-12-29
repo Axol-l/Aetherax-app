@@ -2,12 +2,23 @@
  * 校验镜像源几何：选取无需运行即可直接判断结果的情形。
  */
 import { describe, expect, it } from 'vitest';
-import { bestReflection, reflectionPowerRatio, reflections, secondOrderReflection, specularReflection } from './reflection.js';
+import { applyJones, linearPolarizationPower, polarizationVector } from './field.js';
+import { BAND_FREQUENCY_GHZ, ituEpsilon, slabTransmission } from './material-itu.js';
+import { getMaterial } from '$lib/domain/materials.js';
+import { bestReflection, reflectionCoefficients, reflectionJones, reflectionPowerRatio, reflections, secondOrderReflection, specularReflection } from './reflection.js';
 
 /** x = 100 处、y ∈ [0, 200] 的竖直混凝土墙（材质 id 4）。 */
 const wall = { ax: 100, ay: 0, bx: 100, by: 200, material: 4 };
 
 describe('specularReflection', () => {
+	it('computes the first reflection in a bucket at the bucket centre', () => {
+		const f = BAND_FREQUENCY_GHZ['5ghz'];
+		const material = getMaterial(4);
+		const { epsR, sigma } = ituEpsilon(material.itu!, f);
+		const expected = slabTransmission(epsR, sigma, f, material.typicalThickness, 0.5);
+		expect(reflectionCoefficients(wall, '5ghz', 0.509)).toEqual({ te: expected.rTe, tm: expected.rTm });
+	});
+
 	it('bounces halfway for points at equal distances, and the path is longer than direct', () => {
 		// 两端都在墙的左侧时，镜面反弹点位于墙的中点。
 		const from = { x: 0, y: 100 };
@@ -56,6 +67,16 @@ describe('specularReflection', () => {
 });
 
 describe('reflectionPowerRatio', () => {
+	it('preserves slant and equal-power dual polarization at normal incidence on metal', () => {
+		const matrix = reflectionJones({ ...wall, material: 5 }, '5ghz', 1);
+		const component = { re: Math.SQRT1_2, im: 0 };
+		const dual = { vertical: component, horizontal: component };
+		for (const input of [polarizationVector(Math.PI / 4), dual]) {
+			const reflected = applyJones(matrix, input);
+			expect(linearPolarizationPower(reflected, Math.PI / 4)).toBeCloseTo(1, 3);
+		}
+	});
+
 	it('is large for concrete at a grazing angle and smaller head-on', () => {
 		const headOn = reflectionPowerRatio(wall, '5ghz', 1);
 		const grazing = reflectionPowerRatio(wall, '5ghz', 0.1);

@@ -192,7 +192,7 @@ export function isDegenerateColumn(column: VectorColumn, minSize = 2): boolean {
 		return Math.hypot(column.bx - column.ax, column.by - column.ay) < minSize;
 	}
 	const { width, height } = columnBox(column);
-	return width < minSize && height < minSize;
+	return width < minSize || height < minSize;
 }
 
 /** 点在哪个柱下面，没有就返回 null。圆看半径，矩形看包围盒。 */

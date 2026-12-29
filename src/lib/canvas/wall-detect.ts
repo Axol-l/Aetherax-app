@@ -12,13 +12,22 @@ export interface WallMask {
  * 从户型图图像中识别墙体。
  * 流程：阈值 -> 去除小块 -> 去除外部块 -> 二值掩码；返回显示宽度分辨率下、世界坐标中的墙体掩码。
  */
+const MAX_DETECT_PIXELS = 4_000_000;
+
 export async function detectWalls(
 	image: HTMLImageElement,
 	displayWidth: number
 ): Promise<WallMask | null> {
+	if (image.naturalWidth <= 0 || image.naturalHeight <= 0 || displayWidth <= 0) return null;
 	const displayScale = displayWidth / image.naturalWidth;
-	const w = displayWidth;
-	const h = Math.round(image.naturalHeight * displayScale);
+	let w = Math.max(1, Math.round(displayWidth));
+	let h = Math.max(1, Math.round(image.naturalHeight * displayScale));
+	// 极端宽高比限制总像素上限，避免 adaptiveThreshold 分配超大 Float64Array 导致 OOM。
+	if (w * h > MAX_DETECT_PIXELS) {
+		const shrink = Math.sqrt(MAX_DETECT_PIXELS / (w * h));
+		w = Math.max(1, Math.round(w * shrink));
+		h = Math.max(1, Math.round(h * shrink));
+	}
 
 	const canvas = document.createElement('canvas');
 	canvas.width = w;

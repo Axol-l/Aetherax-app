@@ -105,8 +105,8 @@
 	const clientHeightHints = $derived(lengthInputHints(0.5, 3, 0.1, lengthDisplayUnit));
 
 	function applyCoverageThreshold(value: number): void {
-		const threshold = Math.min(-55, Math.max(-85, Number(value)));
-		if (!Number.isFinite(threshold)) return;
+		if (!Number.isFinite(value)) return;
+		const threshold = Math.min(-55, Math.max(-85, value));
 		projectMeta.coverageThresholdDbm = threshold;
 		setCoverageThresholdDbm(threshold);
 		scheduleSave();
@@ -126,7 +126,12 @@
 		void updateCoverage();
 	}
 
-	function updateCapacityAssumption(): void {
+	function updateCapacityAssumption(value: number): void {
+		if (!Number.isFinite(value)) return;
+		projectMeta.oneStreamShare = Math.max(0, Math.min(1, value));
+		projectMeta.fourStreamShare = Math.max(0, Math.min(
+			1 - projectMeta.oneStreamShare, projectMeta.fourStreamShare || 0
+		));
 		projectMeta.capacityProfile = 'custom';
 		projectMeta.twoStreamShare = Math.max(
 			0,
@@ -194,12 +199,12 @@
 					traffic.requiredAps <= traffic.apCount &&
 					traffic.medianEdgeSnrDb >= 20))
 	);
-	const capacityProfileOptions = [
+	const capacityProfileOptions = $derived([
 		{ value: 'office', label: t('Office') },
 		{ value: 'highDensity', label: t('High density') },
 		{ value: 'iot', label: t('IoT / hotel') },
 		{ value: 'custom', label: t('Custom') }
-	];
+	]);
 
 	/** 最低覆盖率要求；0 表示工程没设，面板就不对最弱层下判断。 */
 	const requirement = $derived(projectMeta.coverageFloorPct);
@@ -347,9 +352,9 @@
 								step="0.05"
 								value={projectMeta.activityFactor}
 								oninput={(e) => {
-									projectMeta.activityFactor = Number(
-										(e.currentTarget as HTMLInputElement).value
-									);
+									const value = e.currentTarget.valueAsNumber;
+									if (!Number.isFinite(value)) return;
+									projectMeta.activityFactor = Math.max(0.1, Math.min(0.5, value));
 									projectMeta.capacityProfile = 'custom';
 									scheduleSave();
 									void updateCoverage();
@@ -367,12 +372,7 @@
 								max="1"
 								step="0.05"
 								value={projectMeta.oneStreamShare}
-								oninput={(e) => {
-									projectMeta.oneStreamShare = Number(
-										(e.currentTarget as HTMLInputElement).value
-									);
-									updateCapacityAssumption();
-								}}
+								oninput={(e) => updateCapacityAssumption(e.currentTarget.valueAsNumber)}
 							/>
 							<span class="setting-value"
 								>{Math.round(projectMeta.oneStreamShare * 100)}%</span
@@ -510,7 +510,7 @@
 							max="-55"
 							step="1"
 							value={projectMeta.coverageThresholdDbm}
-							onchange={(e) => applyCoverageThreshold(Number(e.currentTarget.value))}
+							onchange={(e) => applyCoverageThreshold(e.currentTarget.valueAsNumber)}
 						/>
 						<span class="setting-value">dBm</span>
 					</label>
@@ -528,10 +528,12 @@
 							max="1"
 							step="0.05"
 							value={projectMeta.interferenceWeight}
-							oninput={(e) =>
-								(projectMeta.interferenceWeight = Number(
-									(e.currentTarget as HTMLInputElement).value
-								))}
+							oninput={(e) => {
+								const value = e.currentTarget.valueAsNumber;
+								if (!Number.isFinite(value)) return;
+								projectMeta.interferenceWeight = Math.max(0, Math.min(1, value));
+								scheduleSave();
+							}}
 						/>
 						<span class="setting-value">{projectMeta.interferenceWeight.toFixed(2)}</span>
 					</label>
@@ -549,11 +551,12 @@
 							max="100"
 							step="1"
 							value={projectMeta.coverageFloorPct}
-							onchange={(e) =>
-								(projectMeta.coverageFloorPct = Math.min(
-									100,
-									Math.max(0, Number((e.currentTarget as HTMLInputElement).value))
-								))}
+							onchange={(e) => {
+								const value = e.currentTarget.valueAsNumber;
+								if (!Number.isFinite(value)) return;
+								projectMeta.coverageFloorPct = Math.max(0, Math.min(100, value));
+								scheduleSave();
+							}}
 						/>
 						<span class="setting-value"
 							>{projectMeta.coverageFloorPct > 0
@@ -575,11 +578,12 @@
 							max={clientHeightHints.max}
 							step={clientHeightHints.step}
 							value={displayLength(projectMeta.clientHeight, lengthDisplayUnit).value}
-							onchange={(e) =>
-								(projectMeta.clientHeight = unitToMetres(
-									Number((e.currentTarget as HTMLInputElement).value),
-									lengthDisplayUnit
-								))}
+							onchange={(e) => {
+								const value = e.currentTarget.valueAsNumber;
+								if (!Number.isFinite(value)) return;
+								projectMeta.clientHeight = Math.max(0.5, Math.min(3, unitToMetres(value, lengthDisplayUnit)));
+								scheduleSave();
+							}}
 						/>
 						<span class="setting-value">{lengthDisplayUnit}</span>
 					</label>
@@ -597,14 +601,12 @@
 							max="8"
 							step="1"
 							value={optimizerState.restarts}
-							onchange={(e) =>
-								(optimizerState.restarts = Math.max(
-									1,
-									Math.min(
-										8,
-										Math.round(Number((e.currentTarget as HTMLInputElement).value))
-									)
-								))}
+							onchange={(e) => {
+								const value = e.currentTarget.valueAsNumber;
+								if (!Number.isFinite(value)) return;
+								optimizerState.restarts = Math.max(1, Math.min(8, Math.round(value)));
+								scheduleSave();
+							}}
 						/>
 						<span class="setting-value">{t('run(s)')}</span>
 					</label>
@@ -641,6 +643,9 @@
 	bind:open={optimizerErrorOpen}
 	title={t('Placement warning')}
 	message={optimizerState.error ?? ''}
+	onclose={() => {
+		optimizerState.error = null;
+	}}
 />
 
 <style>

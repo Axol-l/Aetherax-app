@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { floorplanState } from '$state/floorplan-state.svelte.js';
+	import { lengthUnit, lengthInputHints, metresToUnit, unitToMetres } from '$lib/units.js';
 	import { appState, setSurfaceMode } from '$state/app.svelte.js';
 	import { canvasEngineRef } from '$state/canvas.svelte.js';
 	import { currentFloor } from '$state/floor-state.svelte.js';
@@ -22,6 +24,13 @@
 	import NumberInput from '$components/shared/NumberInput.svelte';
 	import PanelCard from './PanelCard.svelte';
 	import { sidebarCards } from '$state/sidebar-cards.svelte';
+
+	const unit = $derived(lengthUnit(floorplanState.unitSystem));
+	const heightHints = $derived(lengthInputHints(0, 12, 0.1, unit));
+	const thicknessHints = $derived(lengthInputHints(0, 2, 0.05, unit));
+	const lengthValue = (metres: number) => Math.round(metresToUnit(metres, unit) * 100) / 100;
+	const metres = (value: number, max: number) => Math.min(max, unitToMetres(value, unit));
+	const stepDepth = $derived(lengthValue(0.3) + ' ' + unit);
 
 	/** The three kinds of raised surface, in the order a plan usually needs them. */
 	const surfaceKinds = $derived<Array<{ id: SurfaceKind; label: string }>>([
@@ -206,13 +215,10 @@
 				<span class="param-label">{t('Height')}</span>
 				<span class="param-control">
 					<NumberInput
-						value={selected.heightM}
-						min={0}
-						max={12}
-						step={0.1}
-						onchange={(value) => setSelectedNumber('heightM', value)}
+						value={lengthValue(selected.heightM)} {...heightHints}
+						onchange={(value) => setSelectedNumber('heightM', metres(value, 12))}
 					/>
-					<span class="param-unit">m</span>
+					<span class="param-unit">{unit}</span>
 				</span>
 			</div>
 		{:else}
@@ -220,26 +226,20 @@
 				<span class="param-label">{t('Upper height')}</span>
 				<span class="param-control">
 					<NumberInput
-						value={selected.topHeightM}
-						min={0}
-						max={12}
-						step={0.1}
-						onchange={(value) => setSelectedNumber('topHeightM', value)}
+						value={lengthValue(selected.topHeightM)} {...heightHints}
+						onchange={(value) => setSelectedNumber('topHeightM', metres(value, 12))}
 					/>
-					<span class="param-unit">m</span>
+					<span class="param-unit">{unit}</span>
 				</span>
 			</div>
 			<div class="param-row">
 				<span class="param-label">{t('Lower height')}</span>
 				<span class="param-control">
 					<NumberInput
-						value={selected.heightM}
-						min={0}
-						max={12}
-						step={0.1}
-						onchange={(value) => setSelectedNumber('heightM', value)}
+						value={lengthValue(selected.heightM)} {...heightHints}
+						onchange={(value) => setSelectedNumber('heightM', metres(value, 12))}
 					/>
-					<span class="param-unit">m</span>
+					<span class="param-unit">{unit}</span>
 				</span>
 			</div>
 		{/if}
@@ -247,20 +247,17 @@
 			<span class="param-label">{t('Thickness')}</span>
 			<span class="param-control">
 				<NumberInput
-					value={selectedThickness}
-					min={0}
-					max={2}
-					step={0.05}
-					onchange={(value) => setSelectedNumber('thicknessM', value)}
+					value={lengthValue(selectedThickness)} {...thicknessHints}
+					onchange={(value) => setSelectedNumber('thicknessM', metres(value, 2))}
 				/>
-				<span class="param-unit">m</span>
+				<span class="param-unit">{unit}</span>
 			</span>
 		</div>
 		{#if selected.kind === 'stair'}
 			<div class="param-row readonly">
 				<span class="param-label">{t('N of steps')}</span>
 				<span class="param-value">
-					{t('Auto ({count} × 0.3 m)', { count: selectedStepCount })}
+					{t('Auto ({count} × {depth})', { depth: stepDepth, count: selectedStepCount })}
 				</span>
 			</div>
 		{:else}
@@ -318,32 +315,37 @@
 				</span>
 			{/if}
 		</div>
-		<div class="param-row">
-			<span class="param-label">{t('Upper height')}</span>
-			<span class="param-control">
-				<NumberInput bind:value={appState.surfaceTopHeightM} min={0} max={12} step={0.1} />
-				<span class="param-unit">m</span>
-			</span>
-		</div>
+		{#if appState.surfaceKind !== 'platform'}
+			<div class="param-row">
+				<span class="param-label">{t('Upper height')}</span>
+				<span class="param-control">
+					<NumberInput value={lengthValue(appState.surfaceTopHeightM)} {...heightHints}
+					onchange={(value) => (appState.surfaceTopHeightM = metres(value, 12))} />
+					<span class="param-unit">{unit}</span>
+				</span>
+			</div>
+		{/if}
 		<div class="param-row">
 			<span class="param-label">{t('Thickness')}</span>
 			<span class="param-control">
-				<NumberInput bind:value={appState.surfaceThicknessM} min={0} max={2} step={0.05} />
-				<span class="param-unit">m</span>
+				<NumberInput value={lengthValue(appState.surfaceThicknessM)} {...thicknessHints}
+					onchange={(value) => (appState.surfaceThicknessM = metres(value, 2))} />
+				<span class="param-unit">{unit}</span>
 			</span>
 		</div>
 		<div class="param-row">
 			<span class="param-label">{appState.surfaceKind === 'platform' ? t('Height') : t('Lower height')}</span>
 			<span class="param-control">
-				<NumberInput bind:value={appState.surfaceHeightM} min={0} max={12} step={0.1} />
-				<span class="param-unit">m</span>
+				<NumberInput value={lengthValue(appState.surfaceHeightM)} {...heightHints}
+					onchange={(value) => (appState.surfaceHeightM = metres(value, 12))} />
+				<span class="param-unit">{unit}</span>
 			</span>
 		</div>
 		{#if appState.surfaceKind === 'stair'}
 			<div class="param-row readonly">
 				<span class="param-label">{t('N of steps')}</span>
 				<span class="param-value">
-					{t('Auto ({count} × 0.3 m)', { count: previewStepCount })}
+					{t('Auto ({count} × {depth})', { depth: stepDepth, count: previewStepCount })}
 				</span>
 			</div>
 		{:else}

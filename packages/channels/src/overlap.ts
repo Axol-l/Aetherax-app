@@ -1,11 +1,10 @@
+import { channelOccupancy } from './interference.js';
 import type { Channel, ChannelWidth } from './types.js';
 
 // 根据中心频率和带宽计算频道占用频率范围
 export function getFrequencyRange(ch: Channel, width: ChannelWidth): { low: number; high: number } {
-	return {
-		low: ch.frequency - width / 2,
-		high: ch.frequency + width / 2
-	};
+	const center = channelOccupancy(ch.band, ch.number, width)?.centerMhz ?? ch.frequency;
+	return { low: center - width / 2, high: center + width / 2 };
 }
 
 // 判断两个频道是否可能互相干扰

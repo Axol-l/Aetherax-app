@@ -55,7 +55,7 @@ export interface GestureHost {
 	commitSurface(world: Point): void;
 	vectorWallClick(world: Point, shiftKey: boolean): void;
 	addNote(world: Point): void;
-	eraseWall(world: Point): boolean;
+	eraseWall(world: Point, pushUndo?: boolean): boolean;
 	currentWalls(): VectorWall[];
 	currentNotes(): ReadonlyArray<{ id: string; x: number; y: number; text: string }>;
 	snapTolerance(): number;
@@ -102,6 +102,7 @@ export class CanvasGestures {
 	private longPressFired = false;
 
 	// 堆叠总览的视角拖拽
+	private pointerId: number | null = null;
 	private orbitPointerId: number | null = null;
 	private orbitStartX = 0;
 	private orbitStartY = 0;
@@ -145,12 +146,68 @@ export class CanvasGestures {
 		}
 	}
 
+	private place(e: PointerEvent): void {
+		void this.host.place().handlePointerDown(e).catch((error) => {
+			console.warn('AP placement failed', error);
+		});
+	}
+
+	private releasePointer(): void {
+		const id = this.pointerId;
+		this.pointerId = null;
+		if (id === null) return;
+		try { this.host.engine()?.canvas.releasePointerCapture(id); } catch { /* already released */ }
+	}
+
+	handlePointerCancel(e?: PointerEvent): void {
+		if (e?.pointerType === 'touch') {
+			this.handleTouchCancel();
+			return;
+		}
+		if (e && this.pointerId !== e.pointerId) return;
+		this.releasePointer();
+		this.orbitPointerId = null;
+		this.orbitMoved = false;
+		this.vectorCursor = this.vectorSnap = null;
+		this.cancelAlignDrag();
+		this.eraserStrokePushed = false;
+		this.pendingPlace = false;
+		this.pendingPan = false;
+		const engine = this.host.engine();
+		if (engine) {
+			engine.canvas.style.cursor = '';
+			engine.markDirty();
+		}
+		this.host.drag().handlePointerUp();
+		this.host.select().cancelSelection();
+	}
+
+	handleTouchCancel(): void {
+		if (this.longPressTimer !== null) clearTimeout(this.longPressTimer);
+		this.longPressTimer = null;
+		this.longPressFired = false;
+		this.activeTouches = 0;
+		this.pinchFrames = this.pinchLastDist = 0;
+		this.touchMoved = false;
+		this.pendingPan = false;
+		if (this.touchStartedOnAp) this.host.drag().handlePointerUp();
+		this.touchStartedOnAp = false;
+	}
+
+	destroy(): void {
+		this.handleTouchCancel();
+		this.handlePointerCancel();
+	}
+
 	/**
 	 * 指针离开画布。
 	 *
 	 * 清除堆叠高亮和墙体光标，因为本应触发清除的指针移动不会到达。
 	 */
-	handlePointerLeave(): void {
+	handlePointerLeave(e: PointerEvent): void {
+		if (this.pointerId === e.pointerId && !this.host.engine()?.canvas.hasPointerCapture?.(e.pointerId)) {
+			this.handlePointerCancel(e);
+		}
 		const stacked = this.host.stacked();
 		if (stacked?.hoverFloorId) {
 			stacked.hoverFloorId = null;
@@ -209,6 +266,7 @@ export class CanvasGestures {
 	}
 
 	handleTouchMove(e: TouchEvent): void {
+		if (!this.activeTouches) return;
 		const engine = this.host.engine();
 		if (!engine) return;
 
@@ -218,6 +276,10 @@ export class CanvasGestures {
 			const t0 = e.touches[0]!;
 			const t1 = e.touches[1]!;
 			const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+			if (dist === 0) {
+				this.pinchFrames = this.pinchLastDist = 0;
+				return;
+			}
 			const cx = (t0.clientX + t1.clientX) / 2;
 			const cy = (t0.clientY + t1.clientY) / 2;
 
@@ -337,7 +399,7 @@ export class CanvasGestures {
 					);
 				} else if (appState.apPlaceMode) {
 					// 触摸跟随鼠标：放置模式下点按即放置一个 AP，点按墙面也一样。
-					this.host.place().handlePointerDown(
+					this.place(
 						new PointerEvent('pointerdown', {
 							clientX: this.touchStartX,
 							clientY: this.touchStartY,
@@ -362,7 +424,9 @@ export class CanvasGestures {
 		const engine = this.host.engine();
 		if (!engine) return;
 		if (e.button !== 0) return; // 仅处理主（左）键
-		if (e.pointerType === 'touch') return;
+		if (e.pointerType === 'touch' || this.pointerId !== null) return;
+		this.pointerId = e.pointerId;
+		try { engine.canvas.setPointerCapture(e.pointerId); } catch { /* pointerleave fallback */ }
 		// 在总览视图中，点击用于选择楼层；那里不编辑几何，而拖拽会旋转视图而不是选择。
 		if (appState.floorView !== 'single') {
 			this.orbitPointerId = e.pointerId;
@@ -382,7 +446,13 @@ export class CanvasGestures {
 				x: e.clientX - rect.left,
 				y: e.clientY - rect.top
 			});
-			this.host.vectorWallClick(world, e.shiftKey);
+			if (appState.wallTool === 'eraser') {
+				if (this.host.eraseWall(world, !this.eraserStrokePushed)) {
+					this.eraserStrokePushed = true;
+				}
+			} else {
+				this.host.vectorWallClick(world, e.shiftKey);
+			}
 			engine.markDirty();
 			e.preventDefault();
 			return;
@@ -480,7 +550,6 @@ export class CanvasGestures {
 			this.alignStartClientY = e.clientY;
 			this.alignStartX = engine.camera.state.x;
 			this.alignStartY = engine.camera.state.y;
-			pushState();
 			e.preventDefault();
 			return;
 		}
@@ -600,6 +669,7 @@ export class CanvasGestures {
 	}
 
 	handlePointerMove(e: PointerEvent): void {
+		if (this.pointerId !== null && this.pointerId !== e.pointerId) return;
 		const engine = this.host.engine();
 		if (!engine) return;
 		// 悬停注释图钉会显示其文本，所有模式下都是如此：查看注释从来不是当前模式的主手势。
@@ -627,12 +697,11 @@ export class CanvasGestures {
 			 * `buttons` 指示指针是否按下；没有按下时的移动只是悬停，不得删除任何东西。
 			 */
 			if (appState.wallTool === 'eraser') {
-				if ((e.buttons & 1) !== 0) {
-					if (!this.eraserStrokePushed) {
-						pushState();
+				if (this.pointerId === e.pointerId && (e.buttons & 1) !== 0) {
+					if (this.host.eraseWall(this.vectorCursor, !this.eraserStrokePushed)) {
 						this.eraserStrokePushed = true;
+						engine.markDirty();
 					}
-					if (this.host.eraseWall(this.vectorCursor)) engine.markDirty();
 				}
 				this.vectorSnap = null;
 				engine.markDirty();
@@ -752,15 +821,14 @@ export class CanvasGestures {
 			this.alignDxScreen = e.clientX - this.alignStartClientX;
 			this.alignDyScreen = e.clientY - this.alignStartClientY;
 			const cam = engine.camera;
-			cam.pan(
-				this.alignStartX + this.alignDxScreen - cam.state.x,
-				this.alignStartY + this.alignDyScreen - cam.state.y
-			);
+			const zoom = cam.state.zoom || 1;
+			const dxWorld = this.alignDxScreen / zoom;
+			const dyWorld = this.alignDyScreen / zoom;
+			cam.pan(this.alignStartX + dxWorld - cam.state.x, this.alignStartY + dyWorld - cam.state.y);
 			const reference = this.host.reference();
 			if (reference) {
-				const zoom = cam.state.zoom || 1;
-				reference.compensateX = -this.alignDxScreen / zoom;
-				reference.compensateY = -this.alignDyScreen / zoom;
+				reference.compensateX = -dxWorld;
+				reference.compensateY = -dyWorld;
 			}
 			engine.markDirty();
 			return;
@@ -796,9 +864,10 @@ export class CanvasGestures {
 	}
 
 	handlePointerUp(e: PointerEvent): void {
+		if (this.pointerId !== e.pointerId || e.button !== 0) return;
+		this.releasePointer();
 		const engine = this.host.engine();
 		if (!engine) return;
-		if (e.button !== 0) return; // 仅处理主（左）键
 		// 橡皮擦笔画随指针抬起而结束：下一笔是独立的撤销步骤。
 		this.eraserStrokePushed = false;
 		// 总览视图的拖拽与点击判定，在释放时完成。
@@ -813,7 +882,9 @@ export class CanvasGestures {
 				const picked =
 					appState.floorView === 'stacked'
 						? this.host.stacked()?.floorAt(world.x, world.y)
-						: this.host.tiles()?.tileAt(world.x, world.y);
+						: appState.floorView === 'tiled'
+							? this.host.tiles()?.tileAt(world.x, world.y)
+							: null;
 				if (picked) switchFloor(picked);
 			}
 			return;
@@ -834,7 +905,10 @@ export class CanvasGestures {
 				reference.compensateX = 0;
 				reference.compensateY = 0;
 			}
-			if (dxWorld !== 0 || dyWorld !== 0) this.host.commitAlign(dxWorld, dyWorld);
+			if (dxWorld !== 0 || dyWorld !== 0) {
+				pushState();
+				this.host.commitAlign(dxWorld, dyWorld);
+			}
 			engine.markDirty();
 			return;
 		}
@@ -842,7 +916,7 @@ export class CanvasGestures {
 			this.pendingPlace = false;
 			// 放置模式接管点击：指针下的墙是挂墙件的落点，而不是材质弹窗；
 			// PlaceHandler 内部会拒绝离墙过远的挂墙点。
-			this.host.place().handlePointerDown(e);
+			this.place(e);
 		}
 
 		if (this.pendingPan) {

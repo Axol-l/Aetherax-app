@@ -21,15 +21,16 @@ export interface ReflectionCandidateSet {
 	walls: ReflectingWall[];
 	/** 每面候选墙在原始 `walls` 中的下标；反射点仍按候选墙计算。 */
 	wallIndices: number[];
-	/** 按墙中点建立的均匀网格；候选很少时为 null，直接线性扫描更便宜。 */
+	/** 按墙包围盒建立的均匀网格；候选很少时为 null，直接线性扫描更便宜。 */
 	grid: WallCandidateGrid | null;
 }
 
 /**
- * 按墙中点分格的均匀网格。反射点随客户端变化，但“哪面墙离 AP–客户端中点足够近”
+ * 按墙包围盒分格的均匀网格。反射点随客户端变化，但“哪面墙离 AP–客户端中点足够近”
  * 可以先由网格筛一遍，避免每个纹素都扫完候选墙。
  */
 export class WallCandidateGrid {
+	private readonly oversized: number[] = [];
 	private readonly cells = new Map<string, number[]>();
 
 	constructor(
@@ -38,13 +39,23 @@ export class WallCandidateGrid {
 	) {
 		if (!(cellSize > 0)) return;
 		walls.forEach((wall, index) => {
-			const key = this.key(
-				Math.floor(((wall.ax + wall.bx) / 2) / cellSize),
-				Math.floor(((wall.ay + wall.by) / 2) / cellSize)
-			);
-			const cell = this.cells.get(key);
-			if (cell) cell.push(index);
-			else this.cells.set(key, [index]);
+			const x0 = Math.floor(Math.min(wall.ax, wall.bx) / cellSize);
+			const y0 = Math.floor(Math.min(wall.ay, wall.by) / cellSize);
+			const cols = Math.floor(Math.max(wall.ax, wall.bx) / cellSize) - x0 + 1;
+			const rows = Math.floor(Math.max(wall.ay, wall.by) / cellSize) - y0 + 1;
+			// Bound the cost of indexing very long diagonal walls.
+			if (cols * rows > 256) {
+				this.oversized.push(index);
+				return;
+			}
+			for (let x = 0; x < cols; x++) {
+				for (let y = 0; y < rows; y++) {
+					const key = this.key(x0 + x, y0 + y);
+					const cell = this.cells.get(key);
+					if (cell) cell.push(index);
+					else this.cells.set(key, [index]);
+				}
+			}
 		});
 	}
 
@@ -52,14 +63,14 @@ export class WallCandidateGrid {
 		return `${ix},${iy}`;
 	}
 
-	/** 中点落在这个圆内的候选墙下标，已去重。 */
+	/** 与查询范围相交的候选墙下标，已去重。 */
 	query(x: number, y: number, radius: number): number[] {
 		if (!(this.cellSize > 0)) return [];
 		const minX = Math.floor((x - radius) / this.cellSize);
 		const maxX = Math.floor((x + radius) / this.cellSize);
 		const minY = Math.floor((y - radius) / this.cellSize);
 		const maxY = Math.floor((y + radius) / this.cellSize);
-		const out = new Set<number>();
+		const out = new Set<number>(this.oversized);
 		for (let ix = minX; ix <= maxX; ix++) {
 			for (let iy = minY; iy <= maxY; iy++) {
 				const cell = this.cells.get(this.key(ix, iy));
@@ -84,10 +95,11 @@ export function reflectionCandidates(
 	const indices: number[] = [];
 	for (let i = 0; i < walls.length; i++) {
 		const wall = walls[i]!;
-		// 正入射的反射系数是这面墙能给出的上限；为 0 时任何角度都不会有反射。
+		// 正入射可能恰好发生相消干涉，同时检查斜入射。
 		// 但漫散射仍可能有贡献，所以还要看材质的散射系数。
 		if (
 			reflectionPowerRatio(wall, band, 1) <= 0 &&
+			reflectionPowerRatio(wall, band, 0.5) <= 0 &&
 			getScatteringCoefficient(wall.material as WallMaterialId, band) <= 0
 		) {
 			continue;
@@ -185,7 +197,11 @@ export function scatterSamplesForAp(
 				inLen > 1e-9 ? Math.abs((inX * normal.x + inY * normal.y) / inLen) : 0;
 			const directiveNorm = directiveNormalization(cosIn);
 			for (let row = 0; row < rows; row++) {
-				const z = rows === 1 ? 0 : ((row + 0.5) / rows) * wallHeightM * metersPerWorldUnit;
+				// wallHeightM 单位为米，z 单位为世界坐标：米 ÷ (米/世界单位) = 世界单位。
+				const z =
+					rows === 1 || !(metersPerWorldUnit > 0)
+						? 0
+						: (((row + 0.5) / rows) * wallHeightM) / metersPerWorldUnit;
 				out.push({
 					wall,
 					wallIndex,
@@ -203,7 +219,7 @@ export function scatterSamplesForAp(
 }
 
 /**
- * 二次反射的候选墙对，按正入射功率比乘积取前 `limit` 对。
+ * 二次反射的候选墙对，按正入射和斜入射中较大的功率比乘积取前 `limit` 对。
  *
  * 墙对顺序有意义：first 是 AP 侧反射面，second 是客户端侧反射面。
  * 这是候选剪枝，不代替逐像素的镜像几何。
@@ -213,13 +229,16 @@ export function reflectionPairsForAp(
 	band: Band,
 	limit = 8
 ): ReflectionPair[] {
+	const ratios = walls.map((wall) => Math.max(
+		reflectionPowerRatio(wall, band, 1), reflectionPowerRatio(wall, band, 0.5)
+	));
 	const scored: Array<{ pair: ReflectionPair; score: number }> = [];
 	for (let first = 0; first < walls.length; first++) {
-		const r1 = reflectionPowerRatio(walls[first]!, band, 1);
+		const r1 = ratios[first]!;
 		if (r1 <= 1e-4) continue;
 		for (let second = 0; second < walls.length; second++) {
 			if (first === second) continue;
-			const r2 = reflectionPowerRatio(walls[second]!, band, 1);
+			const r2 = ratios[second]!;
 			if (r2 <= 1e-4) continue;
 			scored.push({ pair: { first, second }, score: r1 * r2 });
 		}

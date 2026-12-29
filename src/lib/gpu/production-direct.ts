@@ -10,6 +10,7 @@
  * `antennaRayLossDb`。这样不用在 shader 里复制一份方向图公式。
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { dispatchDirect, packBytes } from './direct-dispatch.js';
 import { relativePathLossDbAt } from '../rf/propagation.js';
 import { wallRunLoss, type WallRun } from '../rf/link-budget.js';
 import { antennaRayLossDb, type AntennaProfile } from '../rf/antenna.js';
@@ -115,6 +116,7 @@ export function applyProductionAntenna(
 ): void {
 	const ap = input.aps[apIndex];
 	if (!ap) return;
+	const verticalWu = ap.verticalGapM * input.worldUnitsPerMeter;
 	for (let py = 0; py < input.height; py++) {
 		const wy = input.originY + (py + 0.5) * input.texel;
 		for (let px = 0; px < input.width; px++) {
@@ -122,7 +124,7 @@ export function applyProductionAntenna(
 			const dx = wx - ap.x;
 			const dy = wy - ap.y;
 			const index = apIndex * result.pixels + py * input.width + px;
-			result.dbm[index]! -= antennaRayLossDb(profile, ap.verticalGapM, dx, dy);
+			result.dbm[index]! -= antennaRayLossDb(profile, verticalWu, dx, dy);
 		}
 	}
 }
@@ -210,14 +212,17 @@ fn rayMarchWallLoss(x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
 	var total = 0.0;
 	var runMaterial = -1;
 	for (var s = 0u; s <= n; s = s + 1u) {
-		let px = i32(f32(ix0) + f32(s) * dx + 0.5);
-		let py = i32(f32(iy0) + f32(s) * dy + 0.5);
+		let px = i32(floor(f32(ix0) + f32(s) * dx + 0.5));
+		let py = i32(floor(f32(iy0) + f32(s) * dy + 0.5));
 		let wall = wallByte(px, py);
 		if (wall == 1u) {
 			var matId = i32(u.defaultMaterialId);
 			if (u.hasMaterial == 1u) { matId = i32(materialByte(px, py)); }
 			if (matId != runMaterial) {
-				let db = select(u.fallbackDb, materialDb[u32(matId)], u32(matId) < arrayLength(&materialDb));
+				var db = u.fallbackDb;
+				if (u32(matId) < arrayLength(&materialDb)) {
+					db = materialDb[u32(matId)];
+				}
 				total += db;
 				runMaterial = matId;
 			}
@@ -245,8 +250,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-const USAGE = { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 };
-const MAP_READ = 1;
 
 let adapterPromise: Promise<any | null> | null = null;
 let adapterInfoCache: ProductionAdapterInfo | null = null;
@@ -260,6 +263,7 @@ export interface ProductionAdapterInfo {
 }
 
 async function sharedAdapter(): Promise<any | null> {
+	if (typeof navigator === 'undefined') return null;
 	if (!adapterPromise) {
 		adapterPromise = (async () => {
 			const gpu = (navigator as any).gpu;
@@ -271,7 +275,10 @@ async function sharedAdapter(): Promise<any | null> {
 				// Fall through to the default adapter.
 			}
 			return gpu.requestAdapter();
-		})();
+		})().catch(() => null).then((adapter) => {
+			if (!adapter) adapterPromise = null;
+			return adapter;
+		});
 	}
 	return adapterPromise;
 }
@@ -293,34 +300,32 @@ export async function productionAdapterInfo(): Promise<ProductionAdapterInfo | n
 
 function sharedDevice(): Promise<any | null> {
 	if (!devicePromise) {
-		devicePromise = (async () => {
-			const adapter = await sharedAdapter();
-			if (!adapter) return null;
-			const device = await adapter.requestDevice();
-			void device.lost?.then?.(() => {
-				// 下一次需要重新拿 device；当前帧仍保留 CPU 结果。
-				devicePromise = null;
-			});
+		const reset = () => {
+			devicePromise = null;
+			adapterPromise = null;
+			adapterInfoCache = null;
+		};
+		devicePromise = sharedAdapter().then(async (adapter) => {
+			const device = await adapter?.requestDevice();
+			if (!device) {
+				reset();
+				return null;
+			}
+			void device.lost?.then(reset, reset);
 			return device;
-		})();
+		}).catch(() => {
+			reset();
+			return null;
+		});
 	}
 	return devicePromise;
-}
-
-function packBytes(data: Uint8Array | null): Uint32Array {
-	if (!data || data.length === 0) return new Uint32Array(1);
-	const packed = new Uint32Array(Math.ceil(data.length / 4));
-	for (let i = 0; i < data.length; i++) {
-		const word = i >> 2;
-		packed[word] = (packed[word] ?? 0) | ((data[i] ?? 0) << ((i & 3) * 8));
-	}
-	return packed;
 }
 
 export async function productionDirectGpu(
 	input: ProductionDirectInput
 ): Promise<ProductionDirectResult | null> {
-	const device: any = await sharedDevice();
+	if (input.width <= 0 || input.height <= 0 || !input.aps.length) return null;
+	const device = await sharedDevice();
 	if (!device) return null;
 
 	const pixels = input.width * input.height;
@@ -353,85 +358,19 @@ export async function productionDirectGpu(
 	view.setFloat32(52, input.wallMask?.fallbackDb ?? 0, true);
 	view.setUint32(56, input.wallMask?.defaultMaterialId ?? 0, true);
 
-	const uniformBuffer = device.createBuffer({
-		size: 64,
-		usage: USAGE.UNIFORM | USAGE.COPY_DST
-	});
-	device.queue.writeBuffer(uniformBuffer, 0, uniformData);
-	const apBuffer = device.createBuffer({
-		size: Math.max(32, apData.byteLength),
-		usage: USAGE.STORAGE | USAGE.COPY_DST
-	});
-	device.queue.writeBuffer(apBuffer, 0, apData);
-	const wallPacked = packBytes(input.wallMask?.data ?? null);
-	const materialPacked = packBytes(input.wallMask?.materialMap ?? null);
-	const materialDb = new Float32Array(input.wallMask?.materialDb ?? []);
-	const wallBuffer = device.createBuffer({
-		size: Math.max(4, wallPacked.byteLength),
-		usage: USAGE.STORAGE | USAGE.COPY_DST
-	});
-	const materialBuffer = device.createBuffer({
-		size: Math.max(4, materialPacked.byteLength),
-		usage: USAGE.STORAGE | USAGE.COPY_DST
-	});
-	const materialDbBuffer = device.createBuffer({
-		size: Math.max(4, materialDb.byteLength),
-		usage: USAGE.STORAGE | USAGE.COPY_DST
-	});
-	device.queue.writeBuffer(wallBuffer, 0, wallPacked);
-	device.queue.writeBuffer(materialBuffer, 0, materialPacked);
-	device.queue.writeBuffer(materialDbBuffer, 0, materialDb);
-	const output = device.createBuffer({
-		size: pixels * input.aps.length * 4,
-		usage: USAGE.STORAGE | USAGE.COPY_SRC
-	});
-	const read = device.createBuffer({
-		size: pixels * input.aps.length * 4,
-		usage: USAGE.MAP_READ | USAGE.COPY_DST
-	});
-
-	const module = device.createShaderModule({ code: SHADER });
-	const pipeline = device.createComputePipeline({
-		layout: 'auto',
-		compute: { module, entryPoint: 'main' }
-	});
-	const bindGroup = device.createBindGroup({
-		layout: pipeline.getBindGroupLayout(0),
-		entries: [
-			{ binding: 0, resource: { buffer: uniformBuffer } },
-			{ binding: 1, resource: { buffer: apBuffer } },
-			{ binding: 2, resource: { buffer: wallBuffer } },
-			{ binding: 3, resource: { buffer: materialBuffer } },
-			{ binding: 4, resource: { buffer: materialDbBuffer } },
-			{ binding: 5, resource: { buffer: output } }
-		]
-	});
-
-	const started = performance.now();
-	const encoder = device.createCommandEncoder();
-	const pass = encoder.beginComputePass();
-	pass.setPipeline(pipeline);
-	pass.setBindGroup(0, bindGroup);
-	pass.dispatchWorkgroups(
-		Math.ceil(input.width / 8),
-		Math.ceil(input.height / 8),
-		input.aps.length
-	);
-	pass.end();
-	encoder.copyBufferToBuffer(output, 0, read, 0, pixels * input.aps.length * 4);
-	device.queue.submit([encoder.finish()]);
-	await read.mapAsync(MAP_READ);
-	const dbm = new Float32Array(read.getMappedRange().slice(0));
-	read.unmap();
-	const ms = performance.now() - started;
-	read.destroy();
-	output.destroy();
-	materialDbBuffer.destroy();
-	materialBuffer.destroy();
-	wallBuffer.destroy();
-	apBuffer.destroy();
-	uniformBuffer.destroy();
-	return { dbm, apCount: input.aps.length, pixels, ms };
+	const mask = input.wallMask;
+	const materialDb = new Float32Array(mask?.materialDb.length ? mask.materialDb : [mask?.fallbackDb ?? 0]);
+	try {
+		const result = await dispatchDirect(
+			device, SHADER, uniformData,
+			[apData, packBytes(mask?.data), packBytes(mask?.materialMap), materialDb],
+			input.width, input.height, input.aps.length
+		);
+		if (!result) return null;
+		return { dbm: result.data, apCount: input.aps.length, pixels, ms: result.ms };
+	} catch {
+		return null;
+	}
 }
 
 export interface ProductionProbe {

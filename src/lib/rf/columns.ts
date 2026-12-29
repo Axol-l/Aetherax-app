@@ -5,7 +5,8 @@
  * 内的实际弦长和入射角给出损耗，再扣除栅格已经计过的一次材质损耗，得到修正量。
  */
 import type { Band } from '@aetherax/channels';
-import { getMaterial, getWallLossDbAtAngle, type WallMaterialId } from '$lib/domain/materials.js';
+import { MAX_MATERIAL_LOSS_DB } from './material-itu.js';
+import { getMaterial, getFlatAttenuation, type WallMaterialId } from '$lib/domain/materials.js';
 
 export interface ColumnObstacle {
 	shape: 'rect' | 'circle';
@@ -45,7 +46,7 @@ function rectCrossing(
 	];
 	for (const [origin, direction, min, max] of axes) {
 		if (Math.abs(direction) < EPSILON) {
-			if (origin < min || origin > max) return null;
+			if (origin <= min || origin >= max) return null;
 			continue;
 		}
 		const t1 = (min - origin) / direction;
@@ -59,8 +60,10 @@ function rectCrossing(
 	const entry = Math.max(0, enter);
 	const finalExit = Math.min(1, exit);
 	if (finalExit <= entry) return null;
-	const px = from.x + dx * entry;
-	const py = from.y + dy * entry;
+	// When starting inside, the exit face provides the normal.
+	const face = enter < 0 ? exit : enter;
+	const px = from.x + dx * face;
+	const py = from.y + dy * face;
 	const distanceToLeft = Math.abs(px - minX);
 	const distanceToRight = Math.abs(maxX - px);
 	const distanceToTop = Math.abs(py - minY);
@@ -100,15 +103,8 @@ function circleCrossing(
 	const entry = Math.max(0, Math.min(t1, t2));
 	const exit = Math.min(1, Math.max(t1, t2));
 	if (exit <= entry) return null;
-	const px = from.x + dx * entry;
-	const py = from.y + dy * entry;
-	let nx = (px - cx) / radius;
-	let ny = (py - cy) / radius;
-	const normalLength = Math.hypot(nx, ny);
-	if (normalLength < EPSILON) return null;
-	nx /= normalLength;
-	ny /= normalLength;
-	const cosTheta = Math.abs((dx / length) * nx + (dy / length) * ny);
+	// Use the full line's chord for the angle, even when a segment starts at the centre.
+	const cosTheta = Math.min(1, root / (2 * length * radius));
 	return { t0: entry, t1: exit, cosTheta };
 }
 
@@ -138,17 +134,15 @@ export function columnCrossings(
 	return out;
 }
 
-/**
- * 栅格墙损已经按“一次材质穿越”计过柱子；这里返回把柱子替换成实际弦长/入射角
- * 后的差值。调用方直接加到 wallRunLoss 上即可。
- */
+/** Replace the raster charge for each column, without crediting more than the ray paid. */
 export function columnLossDelta(
 	columns: readonly ColumnObstacle[],
 	from: { x: number; y: number },
 	to: { x: number; y: number },
 	band: Band,
 	materialDb: readonly number[],
-	wupm: number
+	wupm: number,
+	rasterLoss = 0
 ): number {
 	if (columns.length === 0 || !(wupm > 0)) return 0;
 	const hits = columnCrossings(columns, from, to);
@@ -158,11 +152,10 @@ export function columnLossDelta(
 		const material = getMaterial(materialId);
 		const thickness = material.typicalThickness;
 		if (!(thickness > 0)) continue;
-		const base = materialDb[hit.material] ?? getWallLossDbAtAngle(materialId, band, 1);
-		const chordM = hit.chord / wupm;
-		const desired =
-			getWallLossDbAtAngle(materialId, band, hit.cosTheta) * (chordM / thickness);
+		const base = materialDb[hit.material] ?? getFlatAttenuation(materialId, band);
+		// The chord already includes obliquity. Scale the normal loss only once.
+		const desired = Math.min(MAX_MATERIAL_LOSS_DB, base * hit.chord / (wupm * thickness));
 		delta += desired - base;
 	}
-	return delta;
+	return Math.max(-rasterLoss, delta);
 }

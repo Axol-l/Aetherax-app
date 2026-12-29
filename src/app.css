@@ -64,7 +64,7 @@ button:not(:disabled):not([role='switch']):not(.no-press-scale):active {
 }
 
 @media (prefers-reduced-motion: reduce) {
-	button:not(:disabled):active {
+	button:not(:disabled):not([role='switch']):not(.no-press-scale):active {
 		transform: none;
 	}
 }

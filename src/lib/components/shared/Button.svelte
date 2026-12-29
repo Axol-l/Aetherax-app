@@ -4,12 +4,14 @@
 	let {
 		variant = 'secondary',
 		size = 'md',
+		type = 'button',
 		disabled = false,
 		onclick,
 		children
 	}: {
 		variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
 		size?: 'sm' | 'md';
+		type?: 'button' | 'submit' | 'reset';
 		disabled?: boolean;
 		onclick?: (e: MouseEvent) => void;
 		children: Snippet;
@@ -18,6 +20,7 @@
 
 <button
 	class="btn btn-{variant} btn-{size}"
+	{type}
 	{disabled}
 	{onclick}
 >

@@ -21,16 +21,49 @@ export function backtracking(graph: Graph, options: SolverOptions): SolverResult
 	let bestAssignment = greedyResult.assignment;
 	let bestK = greedyResult.colorCount;
 
-	for (let k = 1; k < bestK; k++) {
+	// 只保留属于当前图的固定分配，避免外部节点污染颜色计数或导致合法解被拒绝。
+	const nodeSet = new Set(graph.nodes);
+	const validFixed = new Map<string, number>();
+	if (options.fixedAssignments) {
+		for (const [node, color] of options.fixedAssignments) {
+			if (nodeSet.has(node)) validFixed.set(node, color);
+		}
+	}
+	const fixedColors: number[] = [];
+	const fixedColorSet = new Set<number>();
+	for (const color of validFixed.values()) {
+		if (!fixedColorSet.has(color)) {
+			fixedColorSet.add(color);
+			fixedColors.push(color);
+		}
+	}
+
+	// 若贪心结果存在冲突，则必须尝试 k = bestK（以及可用颜色数上限）寻找无冲突解；
+	// 否则从 bestK - 1 向下搜索，避免先在不可解的小 k 上耗尽超时。
+	const minK = Math.max(1, fixedColors.length);
+	const maxPalette = fixedColors.length + options.availableColors.filter((c) => !fixedColorSet.has(c)).length;
+	const startK =
+		greedyResult.conflicts.length > 0
+			? Math.min(maxPalette, Math.max(bestK, options.availableColors.length))
+			: bestK - 1;
+
+	for (let k = startK; k >= minK; k--) {
 		if (performance.now() > deadline) break;
 
-		const colors = options.availableColors.slice(0, k);
+		// 调色板优先纳入全部已固定颜色，再从 availableColors 补足至 k 色。
+		const colors: number[] = [...fixedColors];
+		for (const c of options.availableColors) {
+			if (colors.length >= k) break;
+			if (!fixedColorSet.has(c)) colors.push(c);
+		}
+		if (colors.length < k) continue;
+
 		const assignment = new Map<string, number>();
 		const domains = new Map<string, Set<number>>();
 
 		for (const node of graph.nodes) {
-			if (options.fixedAssignments?.has(node)) {
-				const fixedColor = options.fixedAssignments.get(node)!;
+			if (validFixed.has(node)) {
+				const fixedColor = validFixed.get(node)!;
 				assignment.set(node, fixedColor);
 				domains.set(node, new Set([fixedColor]));
 			} else {
@@ -39,31 +72,34 @@ export function backtracking(graph: Graph, options: SolverOptions): SolverResult
 		}
 
 		let fixedValid = true;
-		if (options.fixedAssignments) {
-			for (const [node, color] of options.fixedAssignments) {
-				if (!colors.includes(color)) {
+		for (const [node, color] of validFixed) {
+			for (const nb of neighbors(graph, node)) {
+				if (validFixed.get(nb) === color) {
 					fixedValid = false;
 					break;
 				}
-				for (const nb of neighbors(graph, node)) {
-					const nbDomain = domains.get(nb);
-					if (nbDomain) {
-						nbDomain.delete(color);
-						if (nbDomain.size === 0 && !assignment.has(nb)) {
-							fixedValid = false;
-							break;
-						}
+				const nbDomain = domains.get(nb);
+				if (nbDomain) {
+					nbDomain.delete(color);
+					if (nbDomain.size === 0 && !assignment.has(nb)) {
+						fixedValid = false;
+						break;
 					}
 				}
-				if (!fixedValid) break;
 			}
+			if (!fixedValid) break;
 		}
-		if (!fixedValid) continue;
+		if (!fixedValid) break;
 
 		const result = solve(graph, options, assignment, domains, 0, deadline);
 		if (result) {
 			bestAssignment = result;
-			bestK = k;
+			bestK = new Set(result.values()).size;
+			// 若已用少于 k 种颜色得到合法解，跳过更大的中间 k 直接从 bestK - 1 继续向下。
+			if (bestK < k) k = bestK;
+		} else {
+			// 在未超时情况下证明 k 色无解，则更小的 k 同样无解，直接结束。
+			break;
 		}
 	}
 

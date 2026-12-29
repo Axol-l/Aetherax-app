@@ -15,9 +15,10 @@
 	import AntennaDiagram from './AntennaDiagram.svelte';
 	import { wallSnapForFloor } from '$state/wall-snap.js';
 	import { DEFAULT_CLIENTS_PER_AP } from '$lib/domain/client-capacity.js';
-	import { floorState } from '$state/floor-state.svelte.js';
+	import { floorState, switchFloor } from '$state/floor-state.svelte.js';
 	import { canvasState, clearSelection, selectAp } from '$state/canvas.svelte';
 	import { pushState } from '$state/history.svelte';
+	import { scheduleSave } from '$state/persistence.svelte';
 	import { getAvailableChannels, planningChannels } from '@aetherax/channels';
 	import type { Band, ChannelWidth } from '@aetherax/channels';
 	import { solverState, edgeSignals } from '$state/solver.svelte.js';
@@ -94,7 +95,7 @@
 	);
 	let singleAp = $derived(selectedAps.length === 1 ? selectedAps[0] : null);
 	let multiSelect = $derived(selectedAps.length > 1);
-	let nameInput: HTMLInputElement;
+	let nameInput = $state<HTMLInputElement>();
 
 	let batchPower = $state(20);
 
@@ -119,10 +120,14 @@
 
 	async function handleMountChange(value: string): Promise<void> {
 		if (!singleAp) return;
+		const apId = singleAp.id;
+		const floorId = singleAp.floorId;
+		const apX = singleAp.x;
+		const apY = singleAp.y;
 		pushState();
 		const mount = value as ApMount;
 		const wasCeiling = singleAp.mount === 'ceiling';
-		updateAp(singleAp.id, {
+		updateAp(apId, {
 			mount,
 			mountHeightM: defaultMountHeight(mount, apCeilingHeight),
 			horizontalBeamwidthDeg: mount === 'wall' ? 90 : 360,
@@ -131,20 +136,23 @@
 		if (mount !== 'wall') return;
 
 		const snap = await wallSnapForFloor(
-			singleAp.floorId,
-			singleAp.x,
-			singleAp.y,
-			wupmForFloor(singleAp.floorId)
+			floorId,
+			apX,
+			apY,
+			wupmForFloor(floorId)
 		);
 		if (!snap) return;
-		updateAp(singleAp.id, { x: snap.apX, y: snap.apY, facingDeg: snap.facingDeg });
+		const stillThere = apState.aps.find((a) => a.id === apId);
+		if (!stillThere || stillThere.floorId !== floorId || stillThere.mount !== 'wall') return;
+		updateAp(apId, { x: snap.apX, y: snap.apY, facingDeg: snap.facingDeg });
 	}
 
 	/** A wall mount's direction in the plan, in whole degrees. */
 	function handleFacingChange(e: Event): void {
 		if (!singleAp) return;
-		pushState();
 		const typed = Number((e.target as HTMLInputElement).value);
+		if (!Number.isFinite(typed)) return;
+		pushState();
 		updateAp(singleAp.id, { facingDeg: Math.round(normaliseBearing(typed)) });
 	}
 
@@ -157,8 +165,10 @@
 
 	function handleMountHeightChange(e: Event): void {
 		if (!singleAp) return;
+		const raw = Number((e.target as HTMLInputElement).value);
+		if (!Number.isFinite(raw)) return;
 		pushState();
-		const typed = unitToMetres(Number((e.target as HTMLInputElement).value), lengthDisplayUnit);
+		const typed = unitToMetres(raw, lengthDisplayUnit);
 		updateAp(singleAp.id, {
 			mountHeightM: Math.min(Math.max(typed, 0), apCeilingHeight)
 		});
@@ -167,8 +177,9 @@
 	/** A beam of no width is a beam that covers nothing; 180° is the flat profile. */
 	function handleBeamwidthChange(e: Event): void {
 		if (!singleAp) return;
-		pushState();
 		const typed = Number((e.target as HTMLInputElement).value);
+		if (!Number.isFinite(typed)) return;
+		pushState();
 		updateAp(singleAp.id, {
 			beamwidthDeg: Math.min(Math.max(typed, MIN_BEAMWIDTH_DEG), MAX_BEAMWIDTH_DEG)
 		});
@@ -177,8 +188,9 @@
 	/** Horizontal beam: 360° is omni, 10° is a narrow panel. */
 	function handleHorizontalBeamwidthChange(e: Event): void {
 		if (!singleAp) return;
-		pushState();
 		const typed = Number((e.target as HTMLInputElement).value);
+		if (!Number.isFinite(typed)) return;
+		pushState();
 		updateAp(singleAp.id, {
 			horizontalBeamwidthDeg: Math.min(Math.max(typed, MIN_BEAMWIDTH_DEG), 360)
 		});
@@ -210,8 +222,9 @@
 	/** Sign is the direction: positive aims the peak down, negative aims it up. */
 	function handleAimChange(e: Event): void {
 		if (!singleAp) return;
-		pushState();
 		const typed = Number((e.target as HTMLInputElement).value);
+		if (!Number.isFinite(typed)) return;
+		pushState();
 		updateAp(singleAp.id, {
 			aimDeg: Math.min(Math.max(typed, -MAX_AIM_DEG), MAX_AIM_DEG)
 		});
@@ -220,11 +233,33 @@
 	/** 0° is vertical, 90° is horizontal. */
 	function handlePolarizationChange(e: Event): void {
 		if (!singleAp) return;
-		pushState();
 		const typed = Number((e.target as HTMLInputElement).value);
+		if (!Number.isFinite(typed)) return;
+		pushState();
 		updateAp(singleAp.id, {
 			polarizationAngleDeg: Math.min(90, Math.max(0, typed))
 		});
+	}
+
+	function handleSinglePowerChange(power: number): void {
+		if (!singleAp || !Number.isFinite(power)) return;
+		pushState();
+		updateAp(singleAp.id, {
+			power,
+			interferenceRadius: radiusFromPower(power, singleAp.band, wupmForFloor(singleAp.floorId))
+		});
+	}
+
+	function handleBatchPowerChange(power: number): void {
+		if (!multiSelect || !Number.isFinite(power)) return;
+		batchPower = power;
+		pushState();
+		for (const ap of selectedAps) {
+			if (ap.power !== power) {
+				const radius = radiusFromPower(power, ap.band, wupmForFloor(ap.floorId));
+				updateAp(ap.id, { power, interferenceRadius: radius });
+			}
+		}
 	}
 
 	$effect(() => {
@@ -233,33 +268,11 @@
 		}
 	});
 
-	// Auto-derive interference radius from power for single AP
-	$effect(() => {
-		if (singleAp) {
-			const derived = radiusFromPower(singleAp.power, singleAp.band);
-			if (singleAp.interferenceRadius !== derived) {
-				updateAp(singleAp.id, { interferenceRadius: derived });
-			}
-		}
-	});
-
-	// Apply batch power to all selected APs
-	$effect(() => {
-		if (multiSelect) {
-			for (const ap of selectedAps) {
-				if (ap.power !== batchPower) {
-					const radius = radiusFromPower(batchPower, ap.band);
-					updateAp(ap.id, { power: batchPower, interferenceRadius: radius });
-				}
-			}
-		}
-	});
-
 	/** APs the solver identified as co-channel conflicts, with real attenuated signal. */
 	let interferers = $derived.by(() => {
 		if (!singleAp || !solverState.lastResult) return [];
 		const conflicts = solverState.lastResult.conflicts;
-		const results: Array<{ id: string; name: string; signalPct: number }> = [];
+		const results: Array<{ id: string; name: string; floorId: string; signalPct: number }> = [];
 		for (const [a, b] of conflicts) {
 			const otherId = a === singleAp.id ? b : b === singleAp.id ? a : null;
 			if (!otherId) continue;
@@ -267,7 +280,7 @@
 			if (!other) continue;
 			const pairKey = [singleAp.id, other.id].sort().join(':');
 			const signal = edgeSignals.get(pairKey) ?? 0;
-			results.push({ id: other.id, name: other.name, signalPct: Math.round(signal * 100) });
+			results.push({ id: other.id, name: other.name, floorId: other.floorId, signalPct: Math.round(signal * 100) });
 		}
 		return results.sort((a, b) => b.signalPct - a.signalPct);
 	});
@@ -313,11 +326,11 @@
 		pushState();
 		const band = val as Band;
 		if (singleAp) {
-			const interferenceRadius = radiusFromPower(singleAp.power, band);
+			const interferenceRadius = radiusFromPower(singleAp.power, band, wupmForFloor(singleAp.floorId));
 			updateAp(singleAp.id, { band, interferenceRadius, fixedChannel: null, assignedChannel: null });
 		} else if (multiSelect) {
 			for (const ap of selectedAps) {
-				const interferenceRadius = radiusFromPower(ap.power, band);
+				const interferenceRadius = radiusFromPower(ap.power, band, wupmForFloor(ap.floorId));
 				updateAp(ap.id, { band, interferenceRadius, fixedChannel: null, assignedChannel: null });
 			}
 		}
@@ -378,7 +391,7 @@
 			band: spec.band,
 			channelWidth: spec.maxChannelWidth,
 			power: spec.maxTxPower,
-			interferenceRadius: radiusFromPower(spec.maxTxPower, spec.band),
+			interferenceRadius: radiusFromPower(spec.maxTxPower, spec.band, wupmForFloor(singleAp.floorId)),
 			beamwidthDeg: antenna.beamwidthDeg,
 			horizontalBeamwidthDeg: antenna.horizontalBeamwidthDeg,
 			aimDeg: antenna.aimDeg,
@@ -538,11 +551,12 @@
 				<span class="field-label">{t('TX Power')}</span>
 			</Tooltip>
 			<NumberInput
-				bind:value={singleAp.power}
+				value={singleAp.power}
 				min={1}
 				max={36}
 				step={1}
 				label="dBm"
+				onchange={handleSinglePowerChange}
 			/>
 		</div>
 
@@ -673,7 +687,13 @@
 			<div class="section-header">{t('CO-CHANNEL CONFLICTS ({count})', { count: interferers.length })}</div>
 			<div class="neighbors">
 				{#each interferers.slice(0, 5) as n}
-					<button class="neighbor-row clickable" onclick={() => selectAp(n.id)}>
+					<button
+						class="neighbor-row clickable"
+						onclick={() => {
+							if (n.floorId !== floorState.currentFloorId) switchFloor(n.floorId);
+							selectAp(n.id);
+						}}
+					>
 						<span class="neighbor-name">{n.name}</span>
 						<span class="neighbor-overlap" class:low={n.signalPct < 20} class:med={n.signalPct >= 20 && n.signalPct < 50} class:high={n.signalPct >= 50}>
 							{n.signalPct}%
@@ -731,11 +751,13 @@
 							min="0"
 							max="90"
 							step={5}
-							onchange={(e) =>
-								(projectMeta.receiverPolarizationAngleDeg = Math.min(
-									90,
-									Math.max(0, Number((e.currentTarget as HTMLInputElement).value))
-								))}
+							onchange={(e) => {
+								const raw = Number((e.currentTarget as HTMLInputElement).value);
+								if (!Number.isFinite(raw)) return;
+								pushState();
+								projectMeta.receiverPolarizationAngleDeg = Math.min(90, Math.max(0, raw));
+								scheduleSave();
+							}}
 						/>
 						<span class="mount-unit">{t('°')}</span>
 					</div>
@@ -812,11 +834,12 @@
 				<span class="field-label">{t('TX Power')}</span>
 			</Tooltip>
 			<NumberInput
-				bind:value={batchPower}
+				value={batchPower}
 				min={1}
 				max={36}
 				step={1}
 				label="dBm"
+				onchange={handleBatchPowerChange}
 			/>
 		</div>
 

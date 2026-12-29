@@ -7,10 +7,18 @@ import {
 	ituEpsilon,
 	ituWallLossDb,
 	MAX_MATERIAL_LOSS_DB,
-	slabLossDb
+	slabLossDb,
+	slabTransmission
 } from './material-itu.js';
 
 describe('P.2040 material loss', () => {
+	it('uses a transparent slab without a frequency and handles negative real roots', () => {
+		expect(ituWallLossDb('concrete', 0, 0.2)).toBe(0);
+		expect(slabLossDb(4, 1, -2, 0.1)).toBe(0);
+		const { tTe } = slabTransmission(0.1, 0, 5, 0.001, 0.5);
+		expect(Math.hypot(tTe.re, tTe.im)).toBeGreaterThan(0);
+	});
+
 	it('matches the reference figures for a crossing', () => {
 		const loss = (key: Parameters<typeof ituWallLossDb>[0], band: keyof typeof BAND_FREQUENCY_GHZ, t: number) =>
 			ituWallLossDb(key, BAND_FREQUENCY_GHZ[band], t);

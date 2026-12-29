@@ -2,6 +2,7 @@
 
 /// <reference lib="webworker" />
 
+import { sealOpenings } from '../canvas/morphology.js';
 import { buildRoomDomain } from '../canvas/rooms.js';
 import { clipInteriorToPlanningArea } from '../state/planning-area.js';
 import { isVoidRoomType } from '$lib/domain/room-types.js';
@@ -37,6 +38,7 @@ import {
 	COCHANNEL_REUSE_DB,
 	DEFAULT_INTERFERENCE_WEIGHT,
 	colourConflicts,
+	contendsAt,
 	conflictMatrix,
 	conflictWeights,
 	interferenceAt,
@@ -69,12 +71,10 @@ import { GeometryCache } from './optimizer/geometry.js';
 import { mulberry32 } from './optimizer/random.js';
 import {
 	allowedForAp,
-	buildInteriorField,
 	buildSnapTarget,
 	buildWallPlacement,
 	createWallCache,
-	snapForAp,
-	snapToInterior
+	snapForAp
 } from './optimizer/placement.js';
 import type {
 	ApInput,
@@ -135,6 +135,8 @@ function geometryFor(msg: WireMessage): WireGeometry | null {
 						maskWidth: msg.maskWidth,
 						maskHeight: msg.maskHeight,
 						materialMask: msg.materialMask ?? null,
+						columns: msg.columns ?? [],
+						reflectingWalls: msg.reflectingWalls ?? [],
 						densityMap: msg.densityMap ?? null,
 						medianDensity: msg.medianDensity ?? 0,
 						roomTypeMask: msg.roomTypeMask ?? null,
@@ -165,7 +167,11 @@ self.onmessage = (event: MessageEvent<InMessage | WireMessage>) => {
 			type: 'result',
 			positions: msg.aps.map((a) => ({ id: a.id, x: a.x, y: a.y })),
 			score: 0,
+			coverage: 0,
 			improvement: 0,
+			sampleCount: 0,
+			reverted: false,
+			seed: (msg.seed ?? DEFAULT_OPTIMIZER_SEED) >>> 0,
 			error: 'the optimiser worker was not given this plan'
 		});
 		return;
@@ -177,7 +183,11 @@ self.onmessage = (event: MessageEvent<InMessage | WireMessage>) => {
 				type: 'result',
 				positions: msg.aps.map((a) => ({ id: a.id, x: a.x, y: a.y })),
 				score: 0,
+				coverage: 0,
 				improvement: 0,
+				sampleCount: 0,
+				reverted: false,
+				seed: (msg.seed ?? DEFAULT_OPTIMIZER_SEED) >>> 0,
 				error: String(err)
 			});
 		})
@@ -206,6 +216,15 @@ function evaluateCoverage(
 	// 壁挂的天线方向图会跟着它所在的墙转，所以方向图要从当前布局解出来。
 	const apProfiles = resolveApProfiles(positions, ctx);
 	const apRows: Float32Array[] = new Array(positions.length);
+	const matDbByBand = new Map<Band, number[]>();
+	const matTableFor = (band: Band): number[] => {
+		let table = matDbByBand.get(band);
+		if (!table) {
+			table = getMaterialDbTable(band);
+			matDbByBand.set(band, table);
+		}
+		return table;
+	};
 	for (let a = 0; a < positions.length; a++) {
 		const c = caches.get(positions[a]!.band);
 		apRows[a] = c ? c.tableFor(positions[a]!.x, positions[a]!.y) : emptyRow;
@@ -250,7 +269,7 @@ function evaluateCoverage(
 			/*
 			 * 超出效用边界不用记余量
 			 */
-			if (dist >= sourceHorizonToward(ap.radius, 0, gap, softness, profile, dx, dy)) {
+			if (dist >= sourceHorizonToward(ap.radius, 0, gap, softness, profile, dx, dy, ctx.wupm)) {
 				allMargins[base + k++] = -Infinity;
 				continue;
 			}
@@ -261,14 +280,15 @@ function evaluateCoverage(
 					{ x: ap.x, y: ap.y },
 					{ x: samples[s]!.x, y: samples[s]!.y },
 					ap.band,
-					getMaterialDbTable(ap.band),
-					1 / Math.max(1e-9, ctx.wupm ?? 1)
+					matTableFor(ap.band),
+					ctx.wupm,
+					apRows[a]![s]!
 				);
 			// 同一层，但不是纯平面：接入点自己的安装高度要算进距离，天线切面要算进损耗。
 			// 两点之间有抬升面也在这里扣，规则和热力图、实时数值一致。
 			const deckLoss = deckLossAt(ctx, samples[s]!.x, samples[s]!.y, gap);
 			const wide =
-				sourceMargin(dist, ap.radius, row + deckLoss, gap, -softness) -
+				sourceMargin(dist, ap.radius, row + deckLoss, gap, -softness, ctx.wupm) -
 				antennaRayLossDb(profile, gap, dx, dy);
 			allMargins[base + k++] = wide > 0 ? wide : -Infinity;
 			if (wide > best) best = wide;
@@ -288,8 +308,9 @@ function evaluateCoverage(
 				{ x: fap.x, y: fap.y },
 				{ x: samples[s]!.x, y: samples[s]!.y },
 				fap.band,
-				getMaterialDbTable(fap.band),
-				1 / Math.max(1e-9, ctx.wupm ?? 1)
+				matTableFor(fap.band),
+				ctx.wupm,
+				wallDb
 			);
 			// 楼板上有洞的地方，楼板损耗算 0。
 			const slabDb =
@@ -303,7 +324,8 @@ function evaluateCoverage(
 					fap.interferenceRadius,
 					loss + deckLossAt(ctx, samples[s]!.x, samples[s]!.y, fixedGap),
 					fixedGap,
-					-softness
+					-softness,
+					ctx.wupm
 				) - antennaRayLossDb(ctx.fixedProfiles[f]!, fixedGap, dx, dy);
 			allMargins[base + k++] = wide > 0 ? wide : -Infinity;
 			if (wide > best) best = wide;
@@ -314,7 +336,7 @@ function evaluateCoverage(
 		totalWeight += w;
 		markSampleConflicts(conflicts, allMargins, k, base, ctx.sourceBands, weights, w);
 	}
-	const interference = interferenceShare(allMargins, conflicts, samples.length, count, ctx, weights);
+	const interference = interferenceShare(allMargins, channelsFor(ctx, conflicts, count, weights), samples.length, count, ctx);
 	const utility = totalWeight > 0 ? totalWeighted / totalWeight : 0;
 
 	const covered = totalWeight > 0 ? coveredWeighted / totalWeight : 0;
@@ -322,21 +344,21 @@ function evaluateCoverage(
 	return utility - ctx.interferenceWeight * interference - COVERAGE_FLOOR_MULTIPLIER * shortfall;
 }
 
-/**
- * 按密度加权后，主服务被同频次强信号拉低的采样点占比。
- */
-function interferenceShare(
-	allMargins: Float64Array,
-	conflicts: Uint8Array,
-	sampleCount: number,
-	count: number,
-	ctx: EvalContext,
-	weights: Float32Array | null = null
-): number {
-	if (count === 0 || sampleCount === 0) return 0;
-	const channels = ctx.sourceAllowed
+function channelsFor(ctx: EvalContext, conflicts: Uint8Array, count: number, weights: Float32Array) {
+	return ctx.sourceAllowed
 		? colourConflicts(conflicts, count, ctx.sourceAllowed, ctx.overlap, weights)
 		: ctx.sourceChannels;
+}
+
+/** Weighted fraction of samples degraded under the chosen assignment. */
+function interferenceShare(
+	allMargins: Float64Array,
+	channels: number[],
+	sampleCount: number,
+	count: number,
+	ctx: EvalContext
+): number {
+	if (count === 0 || sampleCount === 0) return 0;
 	let interferingWeight = 0;
 	let totalWeight = 0;
 	for (let i = 0; i < sampleCount; i++) {
@@ -360,14 +382,17 @@ function sourceMargin(
 	radius: number,
 	lossDb: number,
 	verticalGap = 0,
-	horizonDb = 0
+	horizonDb = 0,
+	wupm = 1
 ): number {
-	// `dist` 只是水平距离；可达范围按 3D 算，所以需要竖直高度差的绝对值。
-	// 方向本身留给后面的天线方向图，不能用绝对值。
-	const verticalDistance = Math.abs(verticalGap);
-	if (dist >= coverageHorizontalReach(radius, lossDb, verticalDistance, horizonDb)) return -Infinity;
-	const d3 = verticalDistance > 0 ? Math.hypot(dist, verticalDistance) : dist;
-	return coverageMarginDb(d3, radius) - lossDb - coverageThresholdMarginDb();
+	const scale = wupm > 0 ? wupm : 1;
+	// `dist`/`radius`/`verticalGap` 为世界坐标单位，换算成米后再进对数距离与 10 m 折断点模型。
+	const distM = dist / scale;
+	const radiusM = radius / scale;
+	const verticalM = Math.abs(verticalGap) / scale;
+	if (distM >= coverageHorizontalReach(radiusM, lossDb, verticalM, horizonDb)) return -Infinity;
+	const d3M = verticalM > 0 ? Math.hypot(distM, verticalM) : distM;
+	return coverageMarginDb(d3M, radiusM) - lossDb - coverageThresholdMarginDb();
 }
 
 /**
@@ -411,7 +436,7 @@ function secondReflectionMargin(
 				[second.wallIndex2]
 			);
 		const margin =
-			sourceMargin(second.length, ap.radius, legLoss, gap, -ctx.coverageSoftnessDb) +
+			sourceMargin(second.length, ap.radius, legLoss, gap, -ctx.coverageSoftnessDb, ctx.wupm) +
 			10 * Math.log10(second.powerRatio * second.powerRatio2) -
 			antennaRayLossDb(profile, gap, second.x - ap.x, second.y - ap.y);
 		if (margin > best) best = margin;
@@ -420,19 +445,21 @@ function secondReflectionMargin(
 }
 
 /**
- * 一个信号源至少要往外算到多远的水平距离。
+ * 一个信号源至少要往外算到多远的水平距离（世界坐标单位）。
  * 取评估器要用的两个边界里更大的那个：干扰边界和效用边界。
  */
 function sourceHorizon(
 	radius: number,
 	lossDb: number,
 	verticalGap: number,
-	softnessDb: number
+	softnessDb: number,
+	wupm = 1
 ): number {
-	const verticalDistance = Math.abs(verticalGap);
-	const reach = reachAtMargin(radius, lossDb, -Math.max(COCHANNEL_REUSE_DB, softnessDb));
-	if (verticalDistance <= 0) return reach;
-	return Math.sqrt(Math.max(0, reach * reach - verticalDistance * verticalDistance));
+	const scale = wupm > 0 ? wupm : 1;
+	const verticalM = Math.abs(verticalGap) / scale;
+	const reachM = reachAtMargin(radius / scale, lossDb, -Math.max(COCHANNEL_REUSE_DB, softnessDb));
+	if (verticalM <= 0) return reachM * scale;
+	return Math.sqrt(Math.max(0, reachM * reachM - verticalM * verticalM)) * scale;
 }
 
 /**
@@ -445,16 +472,17 @@ function sourceHorizonToward(
 	horizonDb: number,
 	profile: AntennaProfile,
 	dx: number,
-	dy: number
+	dy: number,
+	wupm = 1
 ): number {
 	if (profile.azBeamwidthDeg === undefined) {
-		return sourceHorizon(radius, lossDb, verticalGap, horizonDb);
+		return sourceHorizon(radius, lossDb, verticalGap, horizonDb, wupm);
 	}
 	const bearing = (Math.atan2(dy, dx) * 180) / Math.PI;
 	const cut = azimuthLossDb(bearing, profile);
 	return cut === 0
-		? sourceHorizon(radius, lossDb, verticalGap, horizonDb)
-		: sourceHorizon(radius, lossDb + cut, verticalGap, horizonDb);
+		? sourceHorizon(radius, lossDb, verticalGap, horizonDb, wupm)
+		: sourceHorizon(radius, lossDb + cut, verticalGap, horizonDb, wupm);
 }
 
 function fillMargins(positions: Position[], ctx: EvalContext): MarginField {
@@ -537,7 +565,8 @@ function fillMargins(positions: Position[], ctx: EvalContext): MarginField {
 	// 壁挂的天线方向图跟它装在哪有关，所以按布局逐个解——见 `evaluateCoverage`。
 	const apProfiles = resolveApProfiles(positions, ctx);
 	// 终端只要同频能量高于 CCA 前导检测门限就会让路：20 MHz 下是 −82 dBm
-	const horizon = Math.max(softness, CCA_BELOW_THRESHOLD_DB);
+	const ccaDepth = ccaBelowCoverageDb(ctx);
+	const horizon = Math.max(softness, ccaDepth);
 	// 每个采样点的余量都留着，做法和 `evaluateCoverage` 一样。
 	const count = positions.length + fixedAps.length;
 	const allMargins = new Float64Array(samples.length * count);
@@ -569,14 +598,24 @@ function fillMargins(positions: Position[], ctx: EvalContext): MarginField {
 			// 同层接入点的竖直高度差会先吃掉一部分可达距离，壁挂的水平切面再按采样点方向吃掉一部分，
 			if (
 				dist >=
-				sourceHorizonToward(ap.radius, 0, gap, horizon, apProfiles[ai]!, dx, dy)
+				sourceHorizonToward(ap.radius, 0, gap, horizon, apProfiles[ai]!, dx, dy, ctx.wupm)
 			) {
 				allMargins[base + k] = -Infinity;
 				ccaMargins[base + k] = -Infinity;
 				k++;
 				continue;
 			}
-			const loss = lossFor(ap.band, ap.x, ap.y, sample.x, sample.y);
+			const wallDb = lossFor(ap.band, ap.x, ap.y, sample.x, sample.y);
+			const loss = wallDb +
+				columnLossDelta(
+					ctx.columns ?? [],
+					{ x: ap.x, y: ap.y },
+					{ x: sample.x, y: sample.y },
+					ap.band,
+					tablesFor(ap.band),
+					ctx.wupm,
+					wallDb
+				);
 			// 上面的剪枝判定故意按穿墙损耗的「最好情况」来：损耗只会扣余量，
 			// 不算损耗都够不着，算上更够不着，所以这个边界是保守的。
 			const margin =
@@ -585,7 +624,8 @@ function fillMargins(positions: Position[], ctx: EvalContext): MarginField {
 					ap.radius,
 					loss + deckLossAt(ctx, sample.x, sample.y, gap),
 					gap,
-					-horizon
+					-horizon,
+					ctx.wupm
 				) - antennaRayLossDb(apProfiles[ai]!, gap, dx, dy);
 			const reflected = secondReflectionMargin(
 				{ x: ap.x, y: ap.y, band: ap.band, radius: ap.radius },
@@ -597,7 +637,7 @@ function fillMargins(positions: Position[], ctx: EvalContext): MarginField {
 			);
 			const bestMargin = reflected > margin ? reflected : margin;
 			allMargins[base + k] = bestMargin > 0 ? bestMargin : -Infinity;
-			ccaMargins[base + k] = bestMargin > -CCA_BELOW_THRESHOLD_DB ? bestMargin : -Infinity;
+			ccaMargins[base + k] = bestMargin > -ccaDepth ? bestMargin : -Infinity;
 			k++;
 			if (bestMargin > best) best = bestMargin;
 		}
@@ -629,7 +669,8 @@ function fillMargins(positions: Position[], ctx: EvalContext): MarginField {
 						horizon,
 						ctx.fixedProfiles[fi]!,
 						dx,
-						dy
+						dy,
+						ctx.wupm
 					)
 			) {
 				allMargins[base + k] = -Infinity;
@@ -637,17 +678,29 @@ function fillMargins(positions: Position[], ctx: EvalContext): MarginField {
 				k++;
 				continue;
 			}
-			const loss = fixedLossFor(fap, sample.x, sample.y) + slabLoss;
+			const wallDb = fixedLossFor(fap, sample.x, sample.y);
+			const loss = wallDb +
+				slabLoss +
+				columnLossDelta(
+					ctx.columns ?? [],
+					{ x: fap.x, y: fap.y },
+					{ x: sample.x, y: sample.y },
+					fap.band,
+					tablesFor(fap.band),
+					ctx.wupm,
+					wallDb
+				);
 			const margin =
 				sourceMargin(
 					dist,
 					fap.interferenceRadius,
 					loss + deckLossAt(ctx, sample.x, sample.y, fixedGap),
 					fixedGap,
-					-horizon
+					-horizon,
+					ctx.wupm
 				) - antennaRayLossDb(ctx.fixedProfiles[fi]!, fixedGap, dx, dy);
 			allMargins[base + k] = margin > 0 ? margin : -Infinity;
-			ccaMargins[base + k] = margin > -CCA_BELOW_THRESHOLD_DB ? margin : -Infinity;
+			ccaMargins[base + k] = margin > -ccaDepth ? margin : -Infinity;
 			k++;
 			if (margin > best) best = margin;
 		}
@@ -667,11 +720,6 @@ function fillMargins(positions: Position[], ctx: EvalContext): MarginField {
 }
 
 /**
- * 争用指标往下看到覆盖阈值以下多少 dB，按本次运行最窄的信道宽度算。
- */
-const CCA_BELOW_THRESHOLD_DB = 12;
-
-/**
  * 本次运行的终端会让路到覆盖阈值以下多少 dB。
  */
 function ccaBelowCoverageDb(ctx: EvalContext): number {
@@ -685,7 +733,7 @@ function ccaBelowCoverageDb(ctx: EvalContext): number {
  *   终端连上其中一个，听到另一个高于门限就让路。同频多 AP 部署里，
  *   空口时间主要就是这么被分掉的，这个指标就是为它准备的。
  */
-function contentionShare(field: MarginField, ctx: EvalContext): number {
+function contentionShare(field: MarginField, ctx: EvalContext, channels: number[]): number {
 	const { ccaMargins, count } = field;
 	const sampleCount = ccaMargins.length / Math.max(1, count);
 	let contendedWeight = 0;
@@ -695,22 +743,7 @@ function contentionShare(field: MarginField, ctx: EvalContext): number {
 		const w = ctx.sampleDensity[i] ?? 1;
 		totalWeight += w;
 		const base = i * count;
-		let contended = false;
-		for (let i = 0; i < count && !contended; i++) {
-			const mi = ccaMargins[base + i]!;
-			if (!(mi > limit)) continue;
-			for (let j = i + 1; j < count; j++) {
-				const mj = ccaMargins[base + j]!;
-				if (!(mj > limit)) continue;
-				// 用和干扰项同一个查表判断信道是否重叠：默认模型下就是相等，
-				// 区间模型下部分重叠也算。
-				if (ctx.overlap(i, ctx.sourceChannels[i] ?? 0, j, ctx.sourceChannels[j] ?? 0) > 0) {
-					contended = true;
-					break;
-				}
-			}
-		}
-		if (contended) contendedWeight += w;
+		if (contendsAt(ccaMargins, channels, count, base, limit, ctx.overlap)) contendedWeight += w;
 	}
 	return totalWeight > 0 ? contendedWeight / totalWeight : 0;
 }
@@ -742,7 +775,8 @@ function scoreMargins(field: MarginField, ctx: EvalContext, report = false): Exa
 		if (best > 0) coveredWeighted += wt;
 		totalWeight += wt;
 	}
-	const interference = interferenceShare(allMargins, conflicts, sampleCount, count, ctx, field.weights);
+	const channels = channelsFor(ctx, conflicts, count, field.weights);
+	const interference = interferenceShare(allMargins, channels, sampleCount, count, ctx);
 	const utility = totalWeight > 0 ? totalWeighted / totalWeight : 0;
 	// 约束满足时惩罚恒为 0，可行域的得分和以前完全一样。
 	const covered = totalWeight > 0 ? coveredWeighted / totalWeight : 0;
@@ -753,7 +787,7 @@ function scoreMargins(field: MarginField, ctx: EvalContext, report = false): Exa
 		interference,
 		coverage: totalWeight > 0 ? coveredWeighted / totalWeight : 0,
 		samples: sampleCount,
-		contention: report ? contentionShare(field, ctx) : 0
+		contention: report ? contentionShare(field, ctx, channels) : 0
 	};
 }
 
@@ -883,7 +917,10 @@ async function runOptimization(
 		}))
 	);
 
-	const { interior } = buildRoomDomain(mask, w, h, {
+	const roomMask = msg.worldUnitsPerMeter
+		? sealOpenings(mask, w, h, Math.max(1, Math.round(0.75 * msg.worldUnitsPerMeter)))
+		: mask;
+	const { interior } = buildRoomDomain(roomMask, w, h, {
 		// 墙缝不算房间。不加这条，平面上两条线夹出来的每条细缝都会进范围，
 		minRegionRadius: msg.minRoomRadiusWu ?? 0,
 		trimWallAdjacent: true
@@ -914,8 +951,17 @@ async function runOptimization(
 		if (interior[i]) interiorPixels.push(i);
 	}
 
-	if (aps.length === 0) {
-		reply(msg.runId, { type: 'result', positions: [], score: 0, improvement: 0, seed: runSeed });
+	if (aps.length === 0 && (!msg.graphOnly || fixedAps.length === 0)) {
+		reply(msg.runId, {
+			type: 'result',
+			positions: [],
+			score: 0,
+			coverage: 0,
+			improvement: 0,
+			sampleCount: 0,
+			reverted: false,
+			seed: runSeed
+		});
 		return;
 	}
 
@@ -925,7 +971,10 @@ async function runOptimization(
 			type: 'result',
 			positions: aps.map((a) => ({ id: a.id, x: a.x, y: a.y })),
 			score: 0,
+			coverage: 0,
 			improvement: 0,
+			sampleCount: 0,
+			reverted: false,
 			seed: runSeed,
 			error:
 				'No enclosed interior found, so APs were left where they are. A room only counts as inside once walls form a closed outline around it. Close the outlines, or turn on "Allow APs outside the floor boundary".'
@@ -933,11 +982,39 @@ async function runOptimization(
 		return;
 	}
 
+	// 允许室外且无封闭室内时，从非空洞的平面图区域生成采样/候选像素，避免空集导致 k-means++ 产出 NaN。
+	if (interiorPixels.length === 0 && allowOutside) {
+		const fallback = new Uint8Array(w * h).fill(1);
+		if (roomTypeMask && roomTypeMask.length === w * h) {
+			for (let i = 0; i < w * h; i++) {
+				if (isVoidRoomType(roomTypeMask[i]!)) fallback[i] = 0;
+			}
+		}
+		if (planningArea && planningArea.length >= 3) {
+			clipInteriorToPlanningArea(fallback, w, h, 0, 0, planningArea);
+		}
+		for (let i = 0; i < w * h; i++) {
+			if (fallback[i] && !mask[i]) interiorPixels.push(i);
+		}
+		if (interiorPixels.length === 0) {
+			reply(msg.runId, {
+				type: 'result',
+				positions: aps.map((a) => ({ id: a.id, x: a.x, y: a.y })),
+				score: 0,
+				coverage: 0,
+				improvement: 0,
+				sampleCount: 0,
+				reverted: false,
+				seed: runSeed,
+				error: 'No valid placement pixels available on this floor.'
+			});
+			return;
+		}
+	}
+
 	const numAps = aps.length;
 	const baseline = medianDensity > 0 ? medianDensity : 0.3;
 
-	// O(1) 的最近室内像素查找，建一次，每次吸附都复用。
-	const interiorField = buildInteriorField(interior, w, h);
 	// 空洞是楼板上的洞。它们已经从 `interior` 里排掉了，但开 `allowOutside` 时
 	// 吸附根本没有场可查，所以另建一个查「所有不是洞的地方」的场。
 	const voidMask =
@@ -963,7 +1040,7 @@ async function runOptimization(
 	const wantsWallBand = wallMounted.some(Boolean);
 	let wallPlacement: WallPlacement | null = null;
 	if (wantsWallBand) {
-		const { interior: untrimmed } = buildRoomDomain(mask, w, h, {
+		const { interior: untrimmed } = buildRoomDomain(roomMask, w, h, {
 			minRegionRadius: msg.minRoomRadiusWu ?? 0,
 			trimWallAdjacent: false
 		});
@@ -971,6 +1048,10 @@ async function runOptimization(
 			for (let i = 0; i < w * h; i++) {
 				if (untrimmed[i] && isVoidRoomType(roomTypeMask[i]!)) untrimmed[i] = 0;
 			}
+		}
+		// 壁挂带同样要裁剪到规划区域内，防止壁挂 AP 被优化到规划区之外。
+		if (planningArea && planningArea.length >= 3) {
+			clipInteriorToPlanningArea(untrimmed, w, h, 0, 0, planningArea);
 		}
 		wallPlacement = buildWallPlacement(
 			mask,
@@ -993,13 +1074,13 @@ async function runOptimization(
 	// 采样点——有房间类型数据就按密度加权。
 	const sampleCount = Math.min(400, interiorPixels.length);
 	const samples: Array<{ x: number; y: number }> = [];
-	/** 每个采样点的密度权重（1.0 表示未标注/默认）。 */
-	const sampleDensity: number[] = [];
+	// Density is already represented by sample multiplicity.
+	const sampleDensity = new Array<number>(sampleCount).fill(1);
 
 	let sampled = false;
 
 	// 有密度数据就按权重采样，否则均匀采样。
-	if (!sampled && densityMap && densityMap.length === w * h) {
+	if (densityMap && densityMap.length === w * h) {
 		const weights = new Float32Array(interiorPixels.length);
 		let totalWeight = 0;
 		for (let i = 0; i < interiorPixels.length; i++) {
@@ -1017,18 +1098,15 @@ async function runOptimization(
 			let cum = 0;
 			let nextThreshold = stepW * 0.5; // 从半步开始，让采样点居中
 			let pi = 0;
-			for (let s = 0; s < sampleCount && pi < interiorPixels.length; s++) {
-				while (pi < interiorPixels.length - 1 && cum + weights[pi]! < nextThreshold) {
+			for (let s = 0; s < sampleCount; s++) {
+				while (pi < interiorPixels.length - 1 && cum + weights[pi]! <= nextThreshold) {
 					cum += weights[pi]!;
 					pi++;
 				}
 				const idx = interiorPixels[pi]!;
 				samples.push({ x: idx % w, y: Math.floor(idx / w) });
-				const raw = densityMap[idx]!;
-				sampleDensity.push(raw >= 0 ? raw : baseline);
+				// A high-density pixel can span several thresholds. Advance only in the CDF loop.
 				nextThreshold += stepW;
-				cum += weights[pi]!;
-				pi++;
 			}
 		}
 	}
@@ -1039,15 +1117,16 @@ async function runOptimization(
 		for (let i = 0; i < sampleCount; i++) {
 			const idx = interiorPixels[Math.floor(i * step)]!;
 			samples.push({ x: idx % w, y: Math.floor(idx / w) });
-			sampleDensity.push(0);
 		}
 	}
 
-	// 所有采样点的密度都是 0（每个房间都被设成 0）时，退回均匀权重。
-	const maxDensity = Math.max(...sampleDensity);
-	if (maxDensity <= 0) {
-		for (let i = 0; i < sampleDensity.length; i++) sampleDensity[i] = 1;
-	}
+
+	const effectiveWupm =
+		msg.worldUnitsPerMeter && msg.worldUnitsPerMeter > 0
+			? msg.worldUnitsPerMeter
+			: msg.metersPerPixel > 0
+				? 1 / msg.metersPerPixel
+				: 1;
 
 	/*
 	 * 每个采样点上客户端站得多高
@@ -1055,7 +1134,7 @@ async function runOptimization(
 	const sampleLift =
 		(msg.surfaces?.length ?? 0) > 0
 			? Float64Array.from(samples, (sample) =>
-					surfaceHeightAt(msg.surfaces!, sample.x, sample.y) * (msg.worldUnitsPerMeter ?? 1)
+					surfaceHeightAt(msg.surfaces!, sample.x, sample.y) * effectiveWupm
 				)
 			: null;
 
@@ -1091,7 +1170,7 @@ async function runOptimization(
 	const sourceBands = [...aps, ...fixedAps].map((ap) => ap.band as string);
 	// 区间模型，整理成干扰项要的形式：「i 和 j 两个信号源共用较窄那个信道的比例」。
 	const sourceWidths = [...aps, ...fixedAps].map((ap) => ap.channelWidth ?? 20);
-	const overlap = makeInterferenceLookup(sourceBands, sourceWidths);
+	const overlap = makeInterferenceLookup(sourceBands, sourceWidths, undefined, msg.regulatoryDomain);
 	// 从安装位置到客户端的竖直距离
 	const apGaps = new Float64Array(aps.length);
 	for (let i = 0; i < aps.length; i++) apGaps[i] = aps[i]!.verticalGap ?? 0;
@@ -1109,8 +1188,8 @@ async function runOptimization(
 		fixedAps,
 		sampleDensity,
 		materialMask,
-		columns: msg.columns ?? [],
-		reflectingWalls: msg.reflectingWalls ?? [],
+		columns: geometry.columns ?? [],
+		reflectingWalls: geometry.reflectingWalls ?? [],
 		secondPairsByBand: new Map(),
 		defaultMaterial,
 		sourceChannels: resolvedChannels.channels,
@@ -1119,7 +1198,8 @@ async function runOptimization(
 		apGaps,
 		sampleLift,
 		surfaces: msg.surfaces ?? [],
-		wupm: msg.worldUnitsPerMeter ?? 1,
+		wupm: effectiveWupm,
+		clientHeightM: msg.clientHeightM ?? 1.5,
 		apProfiles,
 		fixedProfiles,
 		overlap,
@@ -1201,7 +1281,9 @@ async function runOptimization(
 			type: 'result',
 			positions: aps.map((a) => ({ id: a.id, x: a.x, y: a.y })),
 			score: 0,
+			coverage: 0,
 			improvement: 0,
+			reverted: false,
 			seed: runSeed,
 			sampleCount: samples.length,
 			graph: { pairs, count: field.count, weights: Array.from(field.weights) }
@@ -1282,6 +1364,8 @@ async function runOptimization(
 
 		for (let s = 0; s < samples.length; s++) {
 			let bestAp = 0;
+			let nearest = 0;
+			let nearestDist = Infinity;
 			// 最大余量
 			let bestMargin = -Infinity;
 			const lift = ctx.sampleLift?.[s] ?? 0;
@@ -1289,6 +1373,10 @@ async function runOptimization(
 				const dx = samples[s]!.x - positions[a]!.x;
 				const dy = samples[s]!.y - positions[a]!.y;
 				const dist = Math.sqrt(dx * dx + dy * dy);
+				if (dist < nearestDist) {
+					nearest = a;
+					nearestDist = dist;
+				}
 				const gap = (ctx.apGaps[a] ?? 0) - lift;
 				const margin =
 					sourceMargin(
@@ -1296,7 +1384,8 @@ async function runOptimization(
 						positions[a]!.radius,
 						iterApRows[a]![s]! + deckLossAt(ctx, samples[s]!.x, samples[s]!.y, gap),
 						gap,
-						-ctx.coverageSoftnessDb
+						-ctx.coverageSoftnessDb,
+						ctx.wupm
 					) -
 					antennaRayLossDb(iterApProfiles[a]!, gap, dx, dy);
 				if (margin > bestMargin) {
@@ -1304,6 +1393,7 @@ async function runOptimization(
 					bestAp = a;
 				}
 			}
+			if (!(bestMargin > 0)) bestAp = nearest;
 			// 固定接入点只贡献信号，不认领采样点
 			for (let f = 0; f < fixedAps.length; f++) {
 				const fap = fixedAps[f]!;
@@ -1324,7 +1414,8 @@ async function runOptimization(
 						fap.interferenceRadius,
 						wallDb + slabDb + deckLossAt(ctx, samples[s]!.x, samples[s]!.y, fap.verticalGap - lift),
 						fap.verticalGap - lift,
-						-ctx.coverageSoftnessDb
+						-ctx.coverageSoftnessDb,
+						ctx.wupm
 					) -
 					antennaRayLossDb(ctx.fixedProfiles[f]!, fap.verticalGap - lift, dx, dy);
 				if (margin > bestMargin) bestMargin = margin;
@@ -1588,13 +1679,12 @@ async function runOptimization(
 		if (!improved) polishStep *= 0.5;
 	}
 
-	// 在输出上再执行一次布点策略
-	if (!allowOutside) {
-		for (const p of finalPositions) {
-			const s = snapToInterior(p.x, p.y, interiorField, false);
-			p.x = s.x;
-			p.y = s.y;
-		}
+	// 在输出上再执行一次布点策略：壁挂保持在墙带，非壁挂保持在室内，允许室外则钳制在掩码范围内。
+	for (let i = 0; i < finalPositions.length; i++) {
+		const p = finalPositions[i]!;
+		const s = snapForAp(i, p.x, p.y, wallMounted, snapTarget, wallPlacement);
+		p.x = s.x;
+		p.y = s.y;
 	}
 
 	// 调用方给了可选功率时就调发射功率：布点定下来之后，在最后一块上做块坐标下降。
@@ -1635,6 +1725,7 @@ async function runOptimization(
 		improvement,
 		reverted,
 		seed: runSeed,
-		powers: powerReport ?? undefined
+		// 回退到输入位置时绝不能应用被拒绝布局的降功率方案。
+		powers: reverted ? undefined : (powerReport ?? undefined)
 	});
 }

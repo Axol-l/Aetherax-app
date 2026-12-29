@@ -1,6 +1,7 @@
 /**
  * 工程元数据：项目名、覆盖与干扰的规划参数、客户端高度，以及自定义墙体材质。
  */
+import { registerCustomMaterials } from '$lib/domain/materials.js';
 import { setCoverageThresholdDbm, setPathLossScenario } from '../rf/propagation.js';
 import { DEFAULT_SETTINGS } from './project-settings.js';
 
@@ -34,6 +35,8 @@ export const projectMeta = $state({
  */
 export function resetProjectSettings(): void {
 	Object.assign(projectMeta, DEFAULT_SETTINGS);
+	projectMeta.customMaterials = [];
+	registerCustomMaterials([]);
 	setCoverageThresholdDbm(DEFAULT_SETTINGS.coverageThresholdDbm);
 	setPathLossScenario(DEFAULT_SETTINGS.pathLossScenario);
 }

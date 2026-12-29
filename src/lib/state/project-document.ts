@@ -14,11 +14,15 @@ import {
 	apState,
 	defaultMountHeight,
 	refreshApRanges,
+	syncApNumbering,
 	type AccessPoint,
 	type ApMount
 } from './ap-state.svelte.js';
 import { floorState, type Floor } from './floor-state.svelte.js';
 import { floorplanState } from './floorplan-state.svelte.js';
+import { releasePlanUrls } from './floorplan-urls.js';
+import { invalidateSolverMaskCache } from './floor-mask.js';
+import { forgetInterior } from './ap-interior.js';
 import { clearHistory } from './history.svelte.js';
 import { projectMeta } from './project-meta.svelte.js';
 import { resetRunHistory } from './optimizer-state.svelte.js';
@@ -313,6 +317,13 @@ export function migrate(raw: unknown): ProjectDocumentV3 | null {
 	const documentVersion = DOCUMENT_VERSION;
 	if (version < 2 || version > documentVersion) return null;
 
+	for (const list of [data.floors, data.aps, data.customMaterials]) {
+		if (list !== undefined && !Array.isArray(list)) return null;
+	}
+	if (data.floors?.some((floor) => !floor?.id || typeof floor.id !== 'string')) return null;
+	if (data.aps?.some((ap) => !ap?.id || typeof ap.id !== 'string')) return null;
+	if (data.customMaterials?.some((m) => !Array.isArray(m?.color))) return null;
+
 	const storedFloors: StoredFloor[] =
 		version === 2
 			? [
@@ -391,7 +402,8 @@ function normalizeFloor(stored: StoredFloor, index: number): DocumentFloor {
 		floorplanScale: stored.floorplanScale ?? 0.4,
 		floorplanOffsetX: stored.floorplanOffsetX ?? 0,
 		floorplanOffsetY: stored.floorplanOffsetY ?? 0,
-		calibration: stored.calibration
+		calibration: stored.calibration && Number.isFinite(stored.calibration.worldUnitsPerMeter) &&
+			stored.calibration.worldUnitsPerMeter > 0
 			? { worldUnitsPerMeter: stored.calibration.worldUnitsPerMeter }
 			: null,
 		floorplanBoundary: stored.floorplanBoundary
@@ -454,7 +466,8 @@ function normalizeAp(
 	fallbackChannelWidth: ChannelWidth
 ): AccessPoint {
 	const band = stored.band ?? fallbackBand;
-	const ceiling = floors.find((floor) => floor.id === floorId)?.ceilingHeight ?? 3;
+	const floor = floors.find((candidate) => candidate.id === floorId) ?? floors[0]!;
+	const ceiling = floor.ceilingHeight;
 	const storedMount = stored.mount;
 	const mount: ApMount =
 		storedMount === 'floor' || storedMount === 'ceiling' || storedMount === 'wall'
@@ -476,7 +489,7 @@ function normalizeAp(
 		power: stored.power ?? 20,
 		modelId: stored.modelId ?? null,
 		modelLabel: stored.modelLabel ?? null,
-		floorId,
+		floorId: floor.id,
 		mount,
 		mountHeightM: stored.mountHeightM ?? defaultMountHeight(mount, ceiling),
 		beamwidthDeg: stored.beamwidthDeg ?? antenna.beamwidthDeg,
@@ -513,6 +526,8 @@ export function applyDocument(
 	 * 给这栋楼开药方，「设置已改」也会把它误报成旧设置。
 	 */
 	resetRunHistory();
+	invalidateSolverMaskCache();
+	for (const floor of [...floorState.floors, ...floors]) forgetInterior(floor.id);
 
 	projectMeta.name = doc.name;
 	projectMeta.ispSpeed = doc.ispSpeed;
@@ -539,6 +554,7 @@ export function applyDocument(
 	apState.regulatoryDomain = doc.regulatoryDomain;
 	floorplanState.unitSystem = doc.unitSystem;
 
+	releasePlanUrls(floorState.floors, floors);
 	floorState.floors = floors;
 	floorState.currentFloorId = floors[0]!.id;
 	apState.aps = doc.aps.map((ap) =>
@@ -549,6 +565,7 @@ export function applyDocument(
 	setPathLossScenario(projectMeta.pathLossScenario);
 	setCoverageThresholdDbm(projectMeta.coverageThresholdDbm);
 	refreshApRanges();
+	syncApNumbering();
 
 	/*
 	 * 不应用覆盖率，哪怕文件里带着。
@@ -557,7 +574,7 @@ export function applyDocument(
 	 * 面板和报告就会给一栋可能不是当前这栋的楼报数。这一步之后会跑一遍真的计算，
 	 * 在那之前界面就说「还没有」。
 	 */
-	void options.floorCoverage;
+	options.floorCoverage?.clear();
 }
 
 /* ── 共用的小工具 ─────────────────────────────────────────────────────────────────────── */

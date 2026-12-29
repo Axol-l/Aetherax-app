@@ -160,6 +160,8 @@ export interface OptimizeMessage {
 	 * 为 0 或没传就完全不碰功率。
 	 */
 	worldUnitsPerMeter?: number;
+	/** 客户端手持高度，单位米；默认 1.5 m，用于甲板穿板判定。 */
+	clientHeightM?: number;
 	/**
 	 * 同层路径在竖直方向下降的高度，世界坐标：`(ceilingHeight − clientHeight) × worldUnitsPerMeter`。
 	 *

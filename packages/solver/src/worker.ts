@@ -15,6 +15,7 @@ import type { Graph, SolverOptions, SolverResult } from './types.js';
 
 interface SolveMessage {
 	type: 'solve';
+	requestId?: number;
 	graph: { nodes: string[]; edges: [string, string[]][] };
 	options: {
 		algorithm: SolverOptions['algorithm'];
@@ -26,6 +27,7 @@ interface SolveMessage {
 
 interface CompareMessage {
 	type: 'compare';
+	requestId?: number;
 	graph: { nodes: string[]; edges: [string, string[]][] };
 	options: {
 		availableColors: number[];
@@ -57,31 +59,44 @@ function serializeResult(result: SolverResult) {
 
 self.onmessage = (event: MessageEvent<SolveMessage | CompareMessage>) => {
 	const { data } = event;
-	const graph = deserializeGraph(data.graph);
+	const requestId = data.requestId;
+	try {
+		const graph = deserializeGraph(data.graph);
 
-	if (data.type === 'solve') {
-		const options = deserializeOptions(data.options);
-		const algorithms = { greedy, dsatur, 'welsh-powell': welshPowell, backtracking };
-		const solve = algorithms[options.algorithm];
-		const result = solve(graph, options);
-		self.postMessage({ type: 'result', data: serializeResult(result) });
-	} else if (data.type === 'compare') {
-		const options = {
-			availableColors: data.options.availableColors,
-			fixedAssignments: data.options.fixedAssignments
-				? new Map(data.options.fixedAssignments)
-				: undefined,
-			timeout: data.options.timeout
-		};
-		const result = compareAll(graph, options);
-		self.postMessage({
-			type: 'comparison',
-			data: {
-				results: result.results.map((r) => ({
-					...serializeResult(r),
-					algorithm: r.algorithm
-				}))
+		if (data.type === 'solve') {
+			const options = deserializeOptions(data.options);
+			const algorithms = { greedy, dsatur, 'welsh-powell': welshPowell, backtracking };
+			const solve = algorithms[options.algorithm];
+			if (!solve) {
+				throw new Error(`Unknown solver algorithm: ${String(options.algorithm)}`);
 			}
+			const result = solve(graph, options);
+			self.postMessage({ type: 'result', requestId, data: serializeResult(result) });
+		} else if (data.type === 'compare') {
+			const options = {
+				availableColors: data.options.availableColors,
+				fixedAssignments: data.options.fixedAssignments
+					? new Map(data.options.fixedAssignments)
+					: undefined,
+				timeout: data.options.timeout
+			};
+			const result = compareAll(graph, options);
+			self.postMessage({
+				type: 'comparison',
+				requestId,
+				data: {
+					results: result.results.map((r) => ({
+						...serializeResult(r),
+						algorithm: r.algorithm
+					}))
+				}
+			});
+		}
+	} catch (err) {
+		self.postMessage({
+			type: 'error',
+			requestId,
+			error: err instanceof Error ? err.message : String(err)
 		});
 	}
 };

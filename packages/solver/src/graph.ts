@@ -18,6 +18,7 @@ export function addNode(graph: Graph, id: string): void {
 
 // 加入两个节点之间的无向边
 export function addEdge(graph: Graph, a: string, b: string): void {
+	if (a === b) throw new Error('Self-loops are not allowed');
 	addNode(graph, a);
 	addNode(graph, b);
 	graph.edges.get(a)!.add(b);

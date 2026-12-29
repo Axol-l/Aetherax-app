@@ -5,7 +5,16 @@ import { getMaterial, isVirtualMaterial, type WallMaterialId } from '$lib/domain
 export class WallLayer implements Layer {
 	id = 'walls';
 	visible = true;
-	mask: DecodedWallMask | null = null;
+	private currentMask: DecodedWallMask | null = null;
+	get mask(): DecodedWallMask | null { return this.currentMask; }
+	set mask(value: DecodedWallMask | null) {
+		this.currentMask = value;
+		if (!value || value.width <= 0 || value.height <= 0) {
+			if (this.cachedImage) this.cachedImage.width = this.cachedImage.height = 0;
+			this.cachedImage = null;
+			this.cachedMaskRef = this.cachedMatRef = null;
+		}
+	}
 	materialMap: Uint8Array | null = null;
 	defaultMaterial: WallMaterialId = 0;
 
@@ -19,7 +28,7 @@ export class WallLayer implements Layer {
 	}
 
 	render(rc: RenderContext): void {
-		if (!this.mask) return;
+		if (!this.mask || this.mask.width <= 0 || this.mask.height <= 0) return;
 		if (!this.cachedImage && !this.mask.data.some((v) => v)) return;
 		const { ctx, camera, dpr } = rc;
 

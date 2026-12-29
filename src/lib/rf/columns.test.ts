@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getFlatAttenuation, getMaterial, getMaterialDbTable } from '$lib/domain/materials.js';
+import { MAX_MATERIAL_LOSS_DB } from './material-itu.js';
 import { columnCrossings, columnLossDelta, type ColumnObstacle } from './columns.js';
 
 const rect: ColumnObstacle = {
@@ -40,6 +41,26 @@ describe('column direct-path loss', () => {
 		expect(base).toBeCloseTo(flat, 6);
 		expect(delta).toBeGreaterThan(0);
 		expect(delta).toBeCloseTo(flat * (10 / 40) / getMaterial(1).typicalThickness - base, 5);
+	});
+
+	it('counts the segment inside a column, including one starting at its centre', () => {
+		const circle = { ...rect, shape: 'circle' as const, by: 0 };
+		const [hit] = columnCrossings([circle], { x: 0, y: 0 }, { x: 20, y: 0 });
+		expect(hit).toMatchObject({ chord: 10, cosTheta: 1 });
+		expect(columnCrossings([rect], { x: 2, y: 5 }, { x: 7, y: 5 })[0]?.chord).toBe(5);
+		expect(columnCrossings([rect], { x: -5, y: 0 }, { x: 15, y: 0 })).toEqual([]);
+		expect(columnCrossings([circle], { x: -5, y: 10 }, { x: 15, y: 10 })).toEqual([]);
+	});
+
+	it('scales by the actual chord once, caps loss and never refunds an unpaid crossing', () => {
+		const table = getMaterialDbTable('5ghz');
+		const base = table[1]!;
+		const loss = (scale: number, paid = base) => paid + columnLossDelta(
+			[rect], { x: -5, y: -5 }, { x: 15, y: 15 }, '5ghz', table, scale, paid
+		);
+		expect(loss(40)).toBeCloseTo(base * Math.sqrt(200) / 40 / getMaterial(1).typicalThickness);
+		expect(loss(1)).toBe(MAX_MATERIAL_LOSS_DB);
+		expect(loss(1000, 0)).toBeGreaterThanOrEqual(0);
 	});
 
 	it('does not charge a ray that misses', () => {

@@ -60,13 +60,9 @@ export function crossingSlabsFor(
 	const loFloor = Math.min(apIndex, clientIndex) + 1;
 	const hiFloor = Math.max(apIndex, clientIndex);
 
-	// 汇总方式与 `getFloorSlabAttenuation` 一致：首个计入的楼层取全值，之后各层封顶。
-	// 以楼层而非边界为索引，可使各份额之和等于路径实际计入的损耗。
-	const applied: number[] = [];
-	for (let k = loFloor; k <= hiFloor; k++) {
-		const own = input.floors[k]?.slabLossDb ?? 0;
-		applied.push(k === loFloor ? own : Math.min(own, ADDITIONAL_FLOOR_DB));
-	}
+	const applied = slabContributions(
+		input.floors.slice(loFloor, hiFloor + 1).map((floor) => floor.slabLossDb)
+	);
 	const total = applied.reduce((a, b) => a + b, 0);
 
 	// **楼层与平面是不同索引，混用不会报错但会算错。** 平面 `p` 是楼层 `p` 的行走面，其楼板属于下方楼层。
@@ -95,5 +91,12 @@ export function crossingSlabsFor(
 	return out.length > 0 ? out : null;
 }
 
-/** 首个之后的楼层边界最多只计入该值，单位 dB；须与 `state/floor-state.svelte.ts` 中的 `ADDITIONAL_FLOOR_DB` 一致。 */
+/** Maximum additional loss per slab beyond the strongest one, in dB. */
 export const ADDITIONAL_FLOOR_DB = 5;
+
+/** Charge the strongest slab in full, retaining the lower slab on ties. */
+export function slabContributions(losses: readonly number[]): number[] {
+	const positive = losses.map((loss) => Math.max(0, loss));
+	const strongest = positive.indexOf(Math.max(...positive));
+	return positive.map((loss, i) => i === strongest ? loss : Math.min(loss, ADDITIONAL_FLOOR_DB));
+}

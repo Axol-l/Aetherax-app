@@ -12,6 +12,8 @@ import { scaleBetween } from './floor-scale.js';
 import type { Band, ChannelWidth } from '@aetherax/channels';
 import { scheduleSave } from './persistence.svelte.js';
 import { t } from './i18n.svelte.js';
+import { customWallMaterials } from './custom-materials.js';
+import { sealOpenings } from '$canvas/morphology.js';
 import { buildRoomDomain } from '$canvas/rooms.js';
 import type { SlabCrossing } from '$lib/rf/cross-floor.js';
 import { isVoidRoomType } from '$lib/domain/room-types.js';
@@ -21,12 +23,12 @@ import { getFloorMask } from './floor-mask.js';
 import { projectMeta } from './project-meta.svelte.js';
 import { WALL_BAND_M, wallSnapForFloor } from './wall-snap.js';
 import { minRoomRadiusWu } from './room-domain.js';
-import { isUsablePlanningArea } from './planning-area.js';
+import { clipInteriorToPlanningArea, isUsablePlanningArea } from './planning-area.js';
 import type { ApInput } from '../workers/optimizer-protocol.js';
 import { apState } from '$state/ap-state.svelte.js';
 import { coverageBasis, optimizerState, floorCoverage, scoringSettingsSignature } from './optimizer-state.svelte.js';
 import { MAX_FLOOR_PASSES, nextFloorPass } from './optimizer-floor-passes.js';
-import { applyPositions, applyPowers, buildDensityMap, crossingSlabsFor, localVerticalDropFor, powerLevelsFor, sourceFloorMaskFor, toApInput, type FloorOutcome, type FloorRunOptions } from './optimizer-support.js';
+import { applyOutcome, buildDensityMap, crossingSlabsFor, localVerticalDropFor, powerLevelsFor, sourceFloorMaskFor, toApInput, type FloorOutcome, type FloorRunOptions } from './optimizer-support.js';
 import { updateCoverage } from './optimizer-coverage.svelte.js';
 
 
@@ -111,7 +113,7 @@ async function optimizeFloor(
 			.filter((ap) => !ap.pinned)
 			.map((ap) => toApInput(ap, { originX, originY, floorId: curFloorId }));
 
-		if (localAps.length === 0) {
+		if (localAps.length === 0 && !(opts.graphOnly && pinnedAps.length > 0)) {
 			if (!opts.graphOnly && floorId === floorState.currentFloorId) {
 				optimizerState.error =
 					pinnedAps.length > 0
@@ -259,53 +261,85 @@ async function optimizeFloor(
 		// 算图请求：把和一次真实运行完全一样的数据交给 Worker，换回冲突图，这样求解器配出来的颜色
 		// 正好就是目标函数随后要量的东西。上面这些装配（掩码局部坐标、跨层固定 AP 及其分摊、密度图）
 		// 走的都是真实运行的路径，这正是重点：另起一套装配算图，就是两个标准开始跑偏的原因。
+		const options = {
+			fixedAps,
+			densityMap: densityResult?.map ?? null,
+			medianDensity: densityResult?.medianDensity ?? 0,
+			materialMask,
+			columns: (floor.columns ?? []).map((column) => ({
+				shape: column.shape,
+				ax: column.ax - originX,
+				ay: column.ay - originY,
+				bx: column.bx - originX,
+				by: column.by - originY,
+				material: column.material
+			})),
+			reflectingWalls: (floor.walls ?? []).map((wall) => ({
+				ax: wall.ax - originX,
+				ay: wall.ay - originY,
+				bx: wall.bx - originX,
+				by: wall.by - originY,
+				material: wall.material
+			})),
+			roomTypeMask: densityResult?.roomTypeData ?? null,
+			defaultMaterial: floor.wallMaterial,
+			metersPerPixel: 1 / wupmCur,
+			allowOutside: projectMeta.allowOutsideRooms,
+			// B4：功率也是决策变量，以每个 AP 配置上限的「降低档」形式给出来。这一步只能降——
+			// 升上去等于凭空多出用户没配的能力——而且只在精确目标函数严格变好时才降，所以
+			// 降了也没好处的 AP 保持原样。见 `refinePower`。
+			powerLevelsDbm: localAps.map((ap) =>
+				powerLevelsFor(apState.aps.find((a) => a.id === ap.id)?.power ?? 20)
+			),
+			worldUnitsPerMeter: wupmCur,
+			clientHeightM: projectMeta.clientHeight,
+			// 同层路径有、但路径损耗模型故意忽略的那部分衰减。墙体推进不能忽略它：
+			// 射线穿过的材质是要计损耗的。
+			localVerticalDrop: localVerticalDropFor(floor),
+			// 壁挂 AP 的可用带，换成物理深度：Worker 按世界坐标索引掩码，自己不知道比例。
+			// 最后贴到哪个墙面由 `wallSnapForFloor` 决定。
+			wallBandWu: WALL_BAND_M * wupmCur,
+			// 什么算一个房间，得和 App 自己的「这点在不在室内」判断一致。见 `room-domain.ts`——
+			// 两边不共用同一套范围，优化出来的 AP 就会落进墙缝里。
+			minRoomRadiusWu: minRoomRadiusWu(curFloorId),
+			/*
+			 * 用户画了规划区域的话，按掩码坐标传过去。Worker 会把布点范围裁剪到这块区域，
+			 * 和 App 自己的判断用同一个裁剪——这样「画出楼层范围」对警告和优化器同时生效，
+			 * 两边不会对「楼层在哪」有分歧。
+			 */
+			planningArea: isUsablePlanningArea(floor.planningArea)
+				? floor.planningArea!.map((point) => ({
+						x: point.x - originX,
+						y: point.y - originY
+					}))
+				: null,
+			/*
+			 * 抬升面，坐标系和规划区域一样。Worker 自己生成采样网格，所以每个采样点上的
+			 * 客户高度要从这里读——夹层会改变该点到各 AP 的垂直间距。
+			 */
+			surfaces: (floor.surfaces ?? []).map((surface) => ({
+				...surface,
+				ax: surface.ax - originX,
+				ay: surface.ay - originY,
+				bx: surface.bx - originX,
+				by: surface.by - originY
+			})),
+			// 用户自定义材质，让 Worker 按用户填的数值算，而不是套内置的默认值。
+			customMaterials: customWallMaterials(projectMeta.customMaterials),
+			// 目标函数的阈值：采样点比覆盖门限低多少以内还算有得分。见 `DEFAULT_COVERAGE_SOFTNESS_DB`。
+			coverageSoftnessDb: projectMeta.coverageSoftnessDb,
+			// 距离项用的传播环境。Worker 读不到项目状态，所以每次运行都得带上。
+			pathLossScenario: projectMeta.pathLossScenario,
+			// 覆盖门限同理：改变了这一项，运行结果和面板的那根条才会一致。
+			coverageThresholdDbm: projectMeta.coverageThresholdDbm,
+			// 把监管域传过去，Worker 才会重新配色：它由此知道各频段的信道表和所有钉死的信道，
+			// 于是每个布局都按它自己当时最优的分配来评分，而不是沿用搜索挪动之前的旧分配。
+			regulatoryDomain: apState.regulatoryDomain
+		};
 		if (opts.graphOnly) {
 			const graphResult = await graphBridge.optimize(
-				localAps,
-				decoded.data,
-				mask.width,
-				mask.height,
-				floor.wallAttenuation,
-				{
-					fixedAps,
-					densityMap: densityResult?.map ?? null,
-					medianDensity: densityResult?.medianDensity ?? 0,
-					materialMask,
-					columns: (floor.columns ?? []).map((column) => ({
-						shape: column.shape,
-						ax: column.ax - originX,
-						ay: column.ay - originY,
-						bx: column.bx - originX,
-						by: column.by - originY,
-						material: column.material
-					})),
-					reflectingWalls: (floor.walls ?? []).map((wall) => ({
-						ax: wall.ax - originX,
-						ay: wall.ay - originY,
-						bx: wall.bx - originX,
-						by: wall.by - originY,
-						material: wall.material
-					})),
-					roomTypeMask: densityResult?.roomTypeData ?? null,
-					defaultMaterial: floor.wallMaterial,
-					metersPerPixel: 1 / wupmCur,
-					allowOutside: projectMeta.allowOutsideRooms,
-					regulatoryDomain: apState.regulatoryDomain,
-					coverageSoftnessDb: projectMeta.coverageSoftnessDb,
-					pathLossScenario: projectMeta.pathLossScenario,
-					coverageThresholdDbm: projectMeta.coverageThresholdDbm,
-					// 求解器配色的图必须和运行计分时用的是同一个客户高度，
-					// 所以这部分几何也得传，不然有夹层的地方两边就会对不上。
-					surfaces: (floor.surfaces ?? []).map((surface) => ({
-						ax: surface.ax - originX,
-						ay: surface.ay - originY,
-						bx: surface.bx - originX,
-						by: surface.by - originY,
-						heightM: surface.heightM,
-						topHeightM: surface.topHeightM
-					})),
-					graphOnly: true
-				}
+				localAps, decoded.data, mask.width, mask.height, floor.wallAttenuation,
+				{ ...options, graphOnly: true }
 			);
 			if (graphResult.error) {
 				// The graph build also runs from the automatic channel solver. A failure there
@@ -330,82 +364,7 @@ async function optimizeFloor(
 			mask.height,
 			floor.wallAttenuation,
 			{
-				fixedAps,
-				densityMap: densityResult?.map ?? null,
-				medianDensity: densityResult?.medianDensity ?? 0,
-				materialMask,
-				columns: (floor.columns ?? []).map((column) => ({
-					shape: column.shape,
-					ax: column.ax - originX,
-					ay: column.ay - originY,
-					bx: column.bx - originX,
-					by: column.by - originY,
-					material: column.material
-				})),
-				reflectingWalls: (floor.walls ?? []).map((wall) => ({
-					ax: wall.ax - originX,
-					ay: wall.ay - originY,
-					bx: wall.bx - originX,
-					by: wall.by - originY,
-					material: wall.material
-				})),
-				roomTypeMask: densityResult?.roomTypeData ?? null,
-				defaultMaterial: floor.wallMaterial,
-				metersPerPixel: 1 / wupmCur,
-				allowOutside: projectMeta.allowOutsideRooms,
-				// B4：功率也是决策变量，以每个 AP 配置上限的「降低档」形式给出来。这一步只能降——
-				// 升上去等于凭空多出用户没配的能力——而且只在精确目标函数严格变好时才降，所以
-				// 降了也没好处的 AP 保持原样。见 `refinePower`。
-				powerLevelsDbm: localAps.map((ap) =>
-					powerLevelsFor(apState.aps.find((a) => a.id === ap.id)?.power ?? 20)
-				),
-				worldUnitsPerMeter: wupmCur,
-				// 同层路径有、但路径损耗模型故意忽略的那部分衰减。墙体推进不能忽略它：
-				// 射线穿过的材质是要计损耗的。
-				localVerticalDrop: localVerticalDropFor(floor),
-				// 壁挂 AP 的可用带，换成物理深度：Worker 按世界坐标索引掩码，自己不知道比例。
-				// 最后贴到哪个墙面由 `wallSnapForFloor` 决定。
-				wallBandWu: WALL_BAND_M * wupmCur,
-				// 什么算一个房间，得和 App 自己的「这点在不在室内」判断一致。见 `room-domain.ts`——
-				// 两边不共用同一套范围，优化出来的 AP 就会落进墙缝里。
-				minRoomRadiusWu: minRoomRadiusWu(curFloorId),
-				/*
-				 * 用户画了规划区域的话，按掩码坐标传过去。Worker 会把布点范围裁剪到这块区域，
-				 * 和 App 自己的判断用同一个裁剪——这样「画出楼层范围」对警告和优化器同时生效，
-				 * 两边不会对「楼层在哪」有分歧。
-				 */
-				planningArea: isUsablePlanningArea(floor.planningArea)
-					? floor.planningArea!.map((point) => ({
-							x: point.x - originX,
-							y: point.y - originY
-						}))
-					: null,
-				/*
-				 * 抬升面，坐标系和规划区域一样。Worker 自己生成采样网格，所以每个采样点上的
-				 * 客户高度要从这里读——夹层会改变该点到各 AP 的垂直间距。
-				 */
-				surfaces: (floor.surfaces ?? []).map((surface) => ({
-					ax: surface.ax - originX,
-					ay: surface.ay - originY,
-					bx: surface.bx - originX,
-					by: surface.by - originY,
-					heightM: surface.heightM,
-					topHeightM: surface.topHeightM,
-					thicknessM: surface.thicknessM,
-					attenuationDb: surface.attenuationDb
-				})),
-				// 用户自定义材质，让 Worker 按用户填的数值算，而不是套内置的默认值。
-				customMaterials: projectMeta.customMaterials.map((material) => ({
-					id: material.id,
-					name: material.name,
-					dbPerMeter: {
-						'2.4ghz': material.dbPerCrossing / Math.max(0.01, material.thicknessM),
-						'5ghz': material.dbPerCrossing / Math.max(0.01, material.thicknessM),
-						'6ghz': material.dbPerCrossing / Math.max(0.01, material.thicknessM)
-					},
-					typicalThickness: material.thicknessM,
-					color: material.color
-				})),
+				...options,
 				// F3 的 ε-约束。0 表示不约束，也就是这个功能之前的那些数值所用的目标函数。
 				// 每层的开关改的是「要求针对谁」，不是怎么执行：这里只给一层打分，所以填的永远是这层自己的数。
 				coverageFloor: (opts.floorPct ?? projectMeta.coverageFloorPct) / 100,
@@ -423,16 +382,7 @@ async function optimizeFloor(
 				},
 				seed: opts.seed,
 				// 整次运行只用一个权重，取自项目设置，这样一次运行和它的 A/B 对照只差这一项。
-				interferenceWeight: projectMeta.interferenceWeight,
-				// 目标函数的阈值：采样点比覆盖门限低多少以内还算有得分。见 `DEFAULT_COVERAGE_SOFTNESS_DB`。
-				coverageSoftnessDb: projectMeta.coverageSoftnessDb,
-				// 距离项用的传播环境。Worker 读不到项目状态，所以每次运行都得带上。
-				pathLossScenario: projectMeta.pathLossScenario,
-				// 覆盖门限同理：改变了这一项，运行结果和面板的那根条才会一致。
-				coverageThresholdDbm: projectMeta.coverageThresholdDbm,
-				// 把监管域传过去，Worker 才会重新配色：它由此知道各频段的信道表和所有钉死的信道，
-				// 于是每个布局都按它自己当时最优的分配来评分，而不是沿用搜索挪动之前的旧分配。
-				regulatoryDomain: apState.regulatoryDomain
+				interferenceWeight: projectMeta.interferenceWeight
 			}
 		);
 
@@ -509,7 +459,8 @@ async function optimizeFloor(
 		if (!projectMeta.allowOutsideRooms) {
 			// 必须和 Worker 布点时的范围一样，否则这个检查就是拿 AP 和另一块室内区域比，
 			// 连「哪些区域算房间」都可能不同。见 `canvas/rooms.ts`。
-			const { interior: check } = buildRoomDomain(decoded.data, mask.width, mask.height, {
+			const sealed = sealOpenings(decoded.data, mask.width, mask.height, Math.max(1, Math.round(0.75 * wupmCur)));
+			const { interior: check } = buildRoomDomain(sealed, mask.width, mask.height, {
 				minRegionRadius: minRoomRadiusWu(curFloorId),
 				trimWallAdjacent: true
 			});
@@ -520,6 +471,9 @@ async function optimizeFloor(
 				for (let i = 0; i < check.length; i++) {
 					if (check[i] && isVoidRoomType(rtData[i]!)) check[i] = 0;
 				}
+			}
+			if (options.planningArea) {
+				clipInteriorToPlanningArea(check, mask.width, mask.height, 0, 0, options.planningArea);
 			}
 			let count = 0;
 			let minX = Infinity;
@@ -581,12 +535,9 @@ async function optimizeFloor(
 			worldPositions.push({ id: pos.id, x, y });
 		}
 
-		// 多次重启的运行要先比较再选定，所以「应用」是调用方的决定，不是跑完的副作用。
+		// 位置与功率统一由调用方 `commitFloorOutcome` 落盘，确保单步撤销且多重启不丢功率优化。
 		if (apply) {
-			applyPositions(worldPositions);
-			applyPowers(result.powers);
 			optimizerState.score = Math.round(result.score * 100);
-			scheduleSave();
 		}
 
 		return {
@@ -598,7 +549,8 @@ async function optimizeFloor(
 			samples: result.sampleCount,
 			score: result.score,
 			ok: true,
-			positions: worldPositions
+			positions: worldPositions,
+			powers: result.reverted ? undefined : result.powers
 		};
 	} catch (err) {
 		if (err instanceof Error && err.message === 'Cancelled') {
@@ -691,11 +643,11 @@ async function withOptimizerRun(body: (signal: AbortSignal) => Promise<unknown>)
 	const abort = new AbortController();
 	runAbort = abort;
 	try {
-		await body(abort.signal);
+		const outcome = await body(abort.signal);
 		// 时间戳打在这里而不是 `body` 里面，这样单层按钮和全楼按钮跑完都会记上。
 		// 布点建议面板靠它判断有没有新的测量结果可用。取消的运行不算：它停在半路，
 		// 留在图上的东西不是最后一个数字描述的样子。
-		if (!abort.signal.aborted) {
+		if (!abort.signal.aborted && !optimizerState.error && outcome !== null) {
 			optimizerState.lastRunAt = Date.now();
 			// 同一个时刻记下评分设置：之后再改设置，面板就能说清屏幕上的布局是按旧值选的。
 			optimizerState.settingsAtRun = scoringSettingsSignature();
@@ -709,7 +661,7 @@ async function withOptimizerRun(body: (signal: AbortSignal) => Promise<unknown>)
 
 /** 提交某一层胜出的结果，并刷新描述它的那些数字。 */
 function commitFloorOutcome(floorId: string, outcome: FloorOutcome): void {
-	applyPositions(outcome.positions);
+	applyOutcome(outcome.positions, outcome.powers);
 	optimizerState.score = Math.round(outcome.score * 100);
 	// 面板上的数字说的是屏幕上这一层。交替运行时大多数楼层不是它，
 	// 把别的层的数写进来，面板就会标错楼层。
@@ -723,6 +675,10 @@ function commitFloorOutcome(floorId: string, outcome: FloorOutcome): void {
 	floorCoverage.set(floorId, {
 		coverage: Math.round(outcome.coverage * 100),
 		samples: outcome.samples,
+		interference: Math.round(outcome.interference * 100),
+		contention: Math.round(outcome.contention * 100),
+		interferenceMeasured: true,
+		interferenceKnown: outcome.interferenceKnown,
 		// Keep the measured device load; the optimizer only replaces the coverage number.
 		devices: floorCoverage.get(floorId)?.devices,
 		traffic: floorCoverage.get(floorId)?.traffic,
@@ -831,7 +787,7 @@ export async function runOptimizer(): Promise<void> {
 async function runAlternatingPasses(signal: AbortSignal): Promise<void> {
 	const order = [...floorState.floors].sort((a, b) => a.level - b.level);
 	const runnable = order.filter(
-		(f) => f.wallMask && apState.aps.some((ap) => ap.floorId === f.id)
+		(f) => (f.wallMask || (f.walls ?? []).length > 0) && apState.aps.some((ap) => ap.floorId === f.id)
 	);
 	if (runnable.length === 0) {
 		optimizerState.error = t('No floors with both a floorplan and APs to place');

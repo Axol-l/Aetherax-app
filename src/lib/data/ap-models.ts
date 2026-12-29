@@ -75,13 +75,13 @@ export function recommendedAntenna(
 	};
 }
 
-/** Search models by query (fuzzy match on vendor + model + wifi standard) */export function searchModels(query: string): ApModel[] {
+/** Search models by query (fuzzy match on vendor + model + wifi standard) */
+export function searchModels(query: string): ApModel[] {
 	if (!query.trim()) return [...AP_MODELS];
-	const q = query.toLowerCase();
+	const q = query.trim().toLowerCase();
 	return AP_MODELS.filter(
 		(m) =>
-			m.vendor.toLowerCase().includes(q) ||
-			m.model.toLowerCase().includes(q) ||
+			(m.vendor + ' ' + m.model).toLowerCase().includes(q) ||
 			m.wifiStandard.toLowerCase().includes(q) ||
 			m.id.includes(q)
 	);

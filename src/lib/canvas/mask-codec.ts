@@ -12,6 +12,7 @@ export interface DecodedWallMask {
 }
 
 /** 已解码的墙体掩码；切回楼层时不必重新解码同一张 PNG。 */
+const MAX_WALL_MASK_CACHE = 32;
 const decodedMaskCache = new Map<string, DecodedWallMask>();
 
 /** 把墙体掩码 PNG data URL 解码为 Uint8Array，便于快速查询像素。 */
@@ -20,9 +21,20 @@ export function decodeMask(
 	width: number,
 	height: number
 ): Promise<DecodedWallMask> {
-	const cached = decodedMaskCache.get(dataUrl);
+	if (width <= 0 || height <= 0) {
+		return Promise.resolve({ data: new Uint8Array(0), width: 0, height: 0, originX: 0, originY: 0 });
+	}
+	const cacheKey = `${width}x${height}:${dataUrl}`;
+	const cached = decodedMaskCache.get(cacheKey);
 	if (cached) {
-		return Promise.resolve({ ...cached, originX: 0, originY: 0 });
+		decodedMaskCache.delete(cacheKey);
+		decodedMaskCache.set(cacheKey, cached);
+		return Promise.resolve({
+			...cached,
+			data: new Uint8Array(cached.data),
+			originX: 0,
+			originY: 0
+		});
 	}
 	return new Promise((resolve) => {
 		const img = new Image();
@@ -44,8 +56,13 @@ export function decodeMask(
 				originX: 0,
 				originY: 0
 			};
-			decodedMaskCache.set(dataUrl, result);
-			resolve({ ...result });
+			decodedMaskCache.set(cacheKey, result);
+			while (decodedMaskCache.size > MAX_WALL_MASK_CACHE) {
+				const oldest = decodedMaskCache.keys().next().value;
+				if (oldest === undefined) break;
+				decodedMaskCache.delete(oldest);
+			}
+			resolve({ ...result, data: new Uint8Array(result.data) });
 		};
 		// 无法解码的掩码返回空结果而不是抛错：调用方都在画已有的内容，
 		// 一层楼读不出来不应影响其他楼层打开。

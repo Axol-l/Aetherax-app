@@ -23,6 +23,10 @@ describe('SINR to MCS/rate mapping', () => {
 		expect(estimatedPhyRateMbps(-90, 80, 2)).toBe(0);
 	});
 
+	it('falls back to one stream for invalid stream counts', () => {
+		expect(maxPhyRateMbps(20, NaN)).toBe(maxPhyRateMbps(20, 1));
+	});
+
 	it('reports the scale top for the current width', () => {
 		expect(maxPhyRateMbps(20, 2)).toBeCloseTo(286.8, 3);
 		expect(maxPhyRateMbps(80, 2)).toBeCloseTo(1147.2, 3);

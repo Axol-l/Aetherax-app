@@ -8,17 +8,24 @@
 	let {
 		open = $bindable(false),
 		title = 'Warning',
-		message = ''
+		message = '',
+		onclose
 	}: {
 		open: boolean;
 		title?: string;
 		message: string;
+		onclose?: () => void;
 	} = $props();
+
+	function close() {
+		open = false;
+		onclose?.();
+	}
 </script>
 
 <svelte:window
 	onkeydown={(e) => {
-		if (open && e.key === 'Escape') open = false;
+		if (open && e.key === 'Escape') close();
 	}}
 />
 
@@ -30,7 +37,7 @@
 		aria-modal="true"
 		aria-label={title}
 		onclick={(e) => {
-			if (e.target === e.currentTarget) open = false;
+			if (e.target === e.currentTarget) close();
 		}}
 		transition:fade={{ duration: motionDuration(120) }}
 	>
@@ -41,7 +48,7 @@
 			</div>
 			<p>{message}</p>
 			<div class="actions">
-				<Button variant="primary" onclick={() => (open = false)}>{t('OK')}</Button>
+				<Button variant="primary" onclick={close}>{t('OK')}</Button>
 			</div>
 		</div>
 	</div>

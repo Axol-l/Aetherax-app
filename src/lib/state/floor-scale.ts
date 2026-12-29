@@ -58,9 +58,14 @@ export function setFloorScale(floorId: string, worldUnitsPerMeter: number): void
 		if (ap.floorId !== floorId) continue;
 		if (old === null) {
 			// 调用时才读：本模块可能处在循环依赖里（persistence 引了优化器），那时 `DEFAULT_WUPM` 还没初始化 ——
-			// 以前写成模块级常量，结果算成 NaN，占位半径一直没被提升。
+			// 未标定楼层的 AP 均按 DEFAULT_WUPM 换算世界单位（无论占位 15 m 还是按功率推导的覆盖半径），
+			// 首次标定时按新比例同步缩放，保住物理覆盖米数。
 			if (ap.interferenceRadius === uncalibratedRadius()) {
 				ap.interferenceRadius = Math.round(15 * worldUnitsPerMeter);
+			} else {
+				ap.interferenceRadius = Math.round(
+					ap.interferenceRadius * (worldUnitsPerMeter / DEFAULT_WUPM)
+				);
 			}
 		} else {
 			ap.interferenceRadius = Math.round(ap.interferenceRadius * (worldUnitsPerMeter / old));

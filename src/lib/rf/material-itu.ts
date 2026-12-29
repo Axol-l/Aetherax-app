@@ -67,6 +67,7 @@ const div = (a: Complex, b: Complex): Complex => {
 	return cx((a.re * b.re + a.im * b.im) / d, (a.im * b.re - a.re * b.im) / d);
 };
 const sqrtc = (a: Complex): Complex => {
+	if (a.im === 0 && a.re < 0) return cx(0, Math.sqrt(-a.re));
 	const r = Math.hypot(a.re, a.im);
 	const re = Math.sqrt(Math.max(0, (r + a.re) / 2));
 	const im = Math.sign(a.im) * Math.sqrt(Math.max(0, (r - a.re) / 2));
@@ -83,6 +84,7 @@ export function ituEpsilon(
 	key: ItuMaterialKey,
 	frequencyGhz: number
 ): { epsR: number; sigma: number } {
+	if (!Number.isFinite(frequencyGhz) || frequencyGhz <= 0) return { epsR: 1, sigma: 0 };
 	const rows = ITU_TABLE[key] as ReadonlyArray<readonly [number, number, number, number, number, number]>;
 	// 取覆盖该频率的首行；频率落在所有区间之外时退回首行。
 	const covering = rows.find((row) => frequencyGhz >= row[0] && frequencyGhz <= row[1]) ?? rows[0]!;
@@ -114,6 +116,9 @@ export function slabTransmission(
 	thicknessM: number,
 	cosTheta = 1
 ): SlabCoefficients {
+	if (!Number.isFinite(frequencyGhz) || frequencyGhz <= 0) {
+		return { rTe: cx(0), rTm: cx(0), tTe: cx(1), tTm: cx(1) };
+	}
 	const fHz = frequencyGhz * 1e9;
 	const omega = 2 * Math.PI * fHz;
 	const wavelength = SPEED_OF_LIGHT / fHz;
@@ -125,7 +130,8 @@ export function slabTransmission(
 	const q = mul(cx((2 * Math.PI * thicknessM) / wavelength), root);
 
 	const rTe = div(sub(cx(cos), root), add(cx(cos), root));
-	const rTm = div(sub(mul(eta, cx(cos)), root), add(mul(eta, cx(cos)), root));
+	// Use the same fixed tangential field basis for incident and reflected TM.
+	const rTm = div(sub(root, mul(eta, cx(cos))), add(mul(eta, cx(cos)), root));
 
 	const expMinusJq = expc(mul(cx(0, -1), q));
 	const expMinus2Jq = mul(expMinusJq, expMinusJq);

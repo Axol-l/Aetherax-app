@@ -102,11 +102,16 @@ export function directivePatternFactor(input: {
 	const cosI = Math.abs(dotI);
 	if (cosI <= 0) return 0;
 
+	const koX = outX / outLen;
+	const koY = outY / outLen;
+	const dotO = koX * normal.x + koY * normal.y;
+	// 反射半球约束：入射射线 ki 指向墙面，散射射线 ko 必须回到同一侧（与 ki 法向分量异号），
+	// 防止漫散射 0 dB 穿透实心墙背面。
+	if (dotI * dotO >= 0) return 0;
+
 	// 镜面反射方向：ki − 2(ki·n)n。
 	const ksX = kiX - 2 * dotI * normal.x;
 	const ksY = kiY - 2 * dotI * normal.y;
-	const koX = outX / outLen;
-	const koY = outY / outLen;
 	const cosPsi = Math.min(1, Math.max(-1, ksX * koX + ksY * koY));
 	const raw = Math.pow(0.5 * (1 + cosPsi), alpha);
 	const norm =
@@ -153,12 +158,22 @@ export function diffuseLevelDb(input: {
 	target: { x: number; y: number };
 	material: number;
 	band: Band;
+	/** 入射段距离，米（可选，缺省按 pathLengthM / 2 近似）。 */
+	d1M?: number;
+	/** 散射段距离，米（可选，缺省按 pathLengthM / 2 近似）。 */
+	d2M?: number;
 	/** 当前散射面元的等效面积，平方米；远墙近似时用整面墙面积。 */
 	areaM2?: number;
 	/** 预计算的 Directive 归一化因子。 */
 	normalization?: number;
 }): number {
-	const scattered = scatteringFactor(input) * (input.areaM2 ?? 1);
+	const d1 = Math.max(0.5, input.d1M ?? input.pathLengthM * 0.5);
+	const d2 = Math.max(0.5, input.d2M ?? input.pathLengthM * 0.5);
+	const sum = d1 + d2;
+	// 双基地自由空间扩散修正：(d1 + d2)² / (d1² · d2²)，单位 m⁻²，与 areaM2 相乘得无量纲项并受能量守恒上界 1 限制。
+	const spreading = (sum * sum) / (d1 * d1 * d2 * d2);
+	const effectiveArea = Math.min(1, (input.areaM2 ?? 1) * spreading);
+	const scattered = scatteringFactor(input) * effectiveArea;
 	if (!(scattered > 0)) return -Infinity;
 	return (
 		input.apRefDb -

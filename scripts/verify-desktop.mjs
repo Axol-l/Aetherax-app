@@ -10,15 +10,16 @@
  * Windows only, and only against a running build:
  *
  *   pnpm tauri build
- *   powershell -File scripts\verify-desktop.mjs   # launches, checks, closes
+ *   node scripts/verify-desktop.mjs   # launches, checks, closes
  *
- * Set AETHORAX_EXE to point at another executable.
+ * Set AETHERAX_EXE to point at another executable.
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { chromium } from '@playwright/test';
 
 const EXE =
+	process.env.AETHERAX_EXE ??
 	process.env.AETHORAX_EXE ??
 	'src-tauri/target/release/aetherax.exe';
 const PORT = 9222;

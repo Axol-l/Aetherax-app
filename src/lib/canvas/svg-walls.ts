@@ -84,7 +84,15 @@ function isElementLike(node: unknown): node is SVGElement {
 }
 
 /** 从元素自身坐标到 SVG 根用户坐标的变换。 */
-function matrixOf(element: SVGElement, stop: SVGElement): Matrix {
+export function matrixOf(element: SVGElement, stop: SVGElement): Matrix {
+	// Remove the root viewBox mapping before applying the detector's own scale.
+	// Detached elements and non-browser SVG readers fall back to the attributes.
+	const root = (stop as SVGGraphicsElement).getScreenCTM?.();
+	const local = (element as SVGGraphicsElement).getScreenCTM?.();
+	if (root && local && root.a * root.d !== root.b * root.c) {
+		const { a, b, c, d, e, f } = root.inverse().multiply(local);
+		return [a, b, c, d, e, f];
+	}
 	let result = IDENTITY;
 	let node: Element | null = element;
 	const chain: SVGElement[] = [];
@@ -156,7 +164,7 @@ export function elementSegments(element: Element): Array<[number, number, number
  * 相对指令按当前笔位累加，闭合子路径也作为一条边输出。
  */
 export function pathSegments(d: string): Array<[number, number, number, number]> {
-	const tokens = d.match(/[a-z][^a-z]*/gi) ?? [];
+	const tokens = d.match(/[MmLlHhVvCcSsQqTtAaZz][^MmLlHhVvCcSsQqTtAaZz]*/g) ?? [];
 	const out: Array<[number, number, number, number]> = [];
 	let x = 0;
 	let y = 0;

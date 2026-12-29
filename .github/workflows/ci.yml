@@ -51,5 +51,11 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: Lint packages
+        run: pnpm -r lint
+
+      - name: Typecheck packages
+        run: pnpm -r typecheck
+
       - name: Build
         run: pnpm build

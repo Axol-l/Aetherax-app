@@ -123,7 +123,9 @@ export function attachableWallMask(
 	materialMap: Uint8Array | null,
 	defaultMaterial: number
 ): Uint8Array {
-	if (!materialMap) return wallData;
+	if (!materialMap) {
+		return isVirtualMaterial(defaultMaterial as WallMaterialId) ? new Uint8Array(wallData.length) : wallData;
+	}
 	const attachable = new Uint8Array(wallData.length);
 	for (let i = 0; i < wallData.length; i++) {
 		if (!wallData[i]) continue;
@@ -153,9 +155,10 @@ function attachableTransformFor(
 	width: number,
 	height: number
 ) {
+	if (!materialMap && isVirtualMaterial(defaultMaterial as WallMaterialId)) return null;
 	if (!materialMap) return transformFor(key, wallData, width, height);
 	const materialKey = `${key}|mat|${defaultMaterial}`;
-	if (materialKey !== 'live' && attachableCache && attachableCache.key === materialKey) {
+	if (key !== 'live' && attachableCache && attachableCache.key === materialKey) {
 		return attachableCache.transform;
 	}
 	const transform = wallDistanceTransform(
@@ -163,7 +166,7 @@ function attachableTransformFor(
 		width,
 		height
 	);
-	if (materialKey !== 'live') attachableCache = { key: materialKey, transform };
+	if (key !== 'live') attachableCache = { key: materialKey, transform };
 	return transform;
 }
 

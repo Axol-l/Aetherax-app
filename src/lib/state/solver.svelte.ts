@@ -8,7 +8,7 @@ import { buildInterferenceGraph } from '@aetherax/geometry';
 import { planningChannels, planningCandidates, estimateThroughput, getAvailableChannels } from '@aetherax/channels';
 import type { ChannelWidth, ThroughputEstimate, ThroughputInput } from '@aetherax/channels';
 import type { Band } from '@aetherax/channels';
-import type { SolverResult, ComparisonResult } from '@aetherax/solver';
+import { validate, type SolverResult, type ComparisonResult } from '@aetherax/solver';
 import { updateAp, clearAssignments } from './ap-state.svelte.js';
 import { SolverBridge } from '../workers/solver-bridge.js';
 import { floorState, getFloorSlabAttenuation } from './floor-state.svelte.js';
@@ -16,6 +16,7 @@ import { getMaterialDbTable, getFlatAttenuation, type WallMaterialId } from '$li
 import { rayMarchWallAtten } from '../rf/propagation.js';
 import { balanceAssignment, widenAssignment } from '../rf/interference.js';
 import { makeInterferenceLookup } from '../rf/channel-overlap.js';
+import { floorRfInputs, projectRfInputs } from './optimizer-state.svelte.js';
 import { wallState } from './wall-state.svelte.js';
 import {
 	getFloorMask,
@@ -37,21 +38,14 @@ let lastGraph: { signature: string; graph: Awaited<ReturnType<typeof buildGraphU
 
 /** 冲突图依赖的所有输入，拼成一个字符串。 */
 function graphSignature(): string {
-	const aps = apState.aps
-		.map(
-			(ap) =>
-				`${ap.id}:${Math.round(ap.x)}:${Math.round(ap.y)}:${ap.floorId}:${ap.band}:${ap.interferenceRadius}:${ap.channelWidth}:${ap.mount ?? ''}:${ap.mountHeightM}:${ap.facingDeg ?? ''}`
-		)
-		.join('|');
-	const walls = floorState.floors
-		.map(
-			(floor) =>
-				`${floor.id}:${(floor.walls ?? [])
-					.map((w) => `${Math.round(w.ax)},${Math.round(w.ay)},${Math.round(w.bx)},${Math.round(w.by)},${w.heightM ?? 0},${w.material}`)
-					.join(';')}`
-		)
-		.join('|');
-	return `${aps}##${walls}##${wallState.wallMaterial}##${projectMeta.clientHeight}`;
+	return JSON.stringify([
+		floorState.currentFloorId,
+		floorState.floors.map(floorRfInputs),
+		apState.aps.map(({ assignedChannel: _assigned, ...ap }) => ap),
+		projectRfInputs(),
+		projectMeta.allowOutsideRooms,
+		projectMeta.coverageSoftnessDb
+	]);
 }
 
 /** AP 两两之间的衰减后信号："apIdA:apIdB" → 信号（0-1）。 */
@@ -67,6 +61,19 @@ export const solverState = $state({
 	autoSolve: true,
 	throughputEstimates: [] as ThroughputEstimate[]
 });
+
+let solverGeneration = 0;
+
+export function resetSolverState(): void {
+	solverGeneration++;
+	bridge.terminate();
+	lastGraph = null;
+	edgeSignals.clear();
+	Object.assign(solverState, {
+		algorithm: 'dsatur', autoSolve: true, isRunning: false, lastResult: null,
+		comparisonResults: null, lastTiming: 0, error: null, throughputEstimates: []
+	});
+}
 
 /** 算每层累计的 z 位置（世界单位）。 */
 function getFloorZ(): Map<string, number> {
@@ -164,14 +171,16 @@ function getWallLoss(
  * 谁不能和谁共用信道，以及每一对之间的耦合强度。
  */
 async function buildSerializedGraph() {
+	const generation = solverGeneration;
 	const signature = graphSignature();
 	if (lastGraph && lastGraph.signature === signature) return lastGraph.graph;
 	const graph = await buildGraphUncached();
-	lastGraph = { signature, graph };
+	if (generation === solverGeneration) lastGraph = { signature, graph };
 	return graph;
 }
 
 async function buildGraphUncached() {
+	const generation = solverGeneration;
 	prepareSortedFloors();
 	edgeSignals.clear();
 	const aps = getApPositions();
@@ -181,6 +190,7 @@ async function buildGraphUncached() {
 	const apFloorIds = new Set(apState.aps.map((ap) => ap.floorId));
 	const maskPromises = [...apFloorIds].map(async (fid) => [fid, await getFloorMask(fid)] as const);
 	const masks = new Map(await Promise.all(maskPromises));
+	if (generation !== solverGeneration) throw new Error('Project changed');
 
 	// 建 z 位置查找表，循环里 O(1) 取值
 	const apZMap = new Map(aps.map((a) => [a.id, a.z ?? 0]));
@@ -227,8 +237,8 @@ async function buildGraphUncached() {
 			const dy = apA.y - apB.y;
 			const dz = (apZMap.get(apA.id) ?? 0) - (apZMap.get(apB.id) ?? 0);
 			const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-			const r = Math.max(entityA.interferenceRadius, entityB.interferenceRadius);
-			const ratio = dist / r;
+			const r = Math.max(apA.interferenceRadius, apB.interferenceRadius);
+			const ratio = r > 0 ? dist / r : Infinity;
 			const r4 = ratio * ratio * ratio * ratio;
 			const signal = 1 / (1 + r4);
 			const attenFactor = totalDb > 0 ? Math.pow(10, -totalDb / 10) : 1;
@@ -297,23 +307,6 @@ function planningChannelNumbers(band: Band): number[] {
 	}).map((ch) => ch.number);
 }
 
-function getColorOptions(): number[] {
-	// 用 AP 里最常见的频段，没有就退回项目默认值
-	const bandCounts = new Map<string, number>();
-	for (const ap of apState.aps) {
-		bandCounts.set(ap.band, (bandCounts.get(ap.band) ?? 0) + 1);
-	}
-	let primaryBand = apState.band;
-	let maxCount = 0;
-	for (const [band, count] of bandCounts) {
-		if (count > maxCount) {
-			maxCount = count;
-			primaryBand = band as typeof apState.band;
-		}
-	}
-	return planningChannelNumbers(primaryBand);
-}
-
 function getFixedAssignments(): [string, number][] {
 	const fixed: [string, number][] = [];
 	for (const ap of apState.aps) {
@@ -334,12 +327,28 @@ function applyAssignments(assignment: Map<string, number>): void {
 	void updateCoverage();
 }
 
+/** Report the final assignment using the same graph rules as the solver. */
+function recordBand(
+	result: SolverResult,
+	nodes: string[],
+	edges: [string, string[]][],
+	channels: number[],
+	fixed: [string, number][]
+): void {
+	const assignment = new Map(nodes.map((id, i) => [id, channels[i]!]));
+	for (const [id, channel] of fixed) assignment.set(id, channel);
+	for (const [id, channel] of assignment) result.assignment.set(id, channel);
+	result.colorCount += new Set(assignment.values()).size;
+	const graph = { nodes, edges: new Map(edges.map(([id, list]) => [id, new Set(list)])) };
+	result.conflicts.push(...validate(graph, assignment).conflicts);
+}
+
 function computeThroughput(): void {
 	const inputs: ThroughputInput[] = apState.aps.map((ap) => {
 		// 用 edgeSignals 里真实的衰减后信号（建图时算了墙体和楼板衰减），不用几何重叠
 		const coChannelOverlaps: number[] = [];
 		for (const other of apState.aps) {
-			if (other.id === ap.id) continue;
+			if (other.id === ap.id || other.band !== ap.band) continue;
 			if (other.assignedChannel !== ap.assignedChannel || ap.assignedChannel === null) continue;
 			const pairKey = [ap.id, other.id].sort().join(':');
 			const signal = edgeSignals.get(pairKey);
@@ -371,21 +380,22 @@ export async function runSolver(): Promise<void> {
 	if (apState.aps.length === 0) return;
 	if (solverState.isRunning) return;
 
+	const generation = solverGeneration;
 	solverState.isRunning = true;
 	solverState.error = null;
 	const started = performance.now();
 
 	try {
 		const graph = await buildSerializedGraph();
+		if (generation !== solverGeneration) return;
 		const fixedAssignments = getFixedAssignments();
 		debug(`[solve] graph built in ${Math.round(performance.now() - started)} ms`);
 
 		// 各个频段分开解 —— 不同频段互不干扰
 		const bands = new Set(apState.aps.map((ap) => ap.band));
-		const mergedAssignment = new Map<string, number>();
-		let totalConflicts: [string, string][] = [];
-		let totalColors = 0;
-		let totalTime = 0;
+		const merged: SolverResult = {
+			assignment: new Map(), conflicts: [], colorCount: 0, timeMs: 0
+		};
 
 		for (const band of bands) {
 			const bandApIds = new Set(
@@ -399,7 +409,8 @@ export async function runSolver(): Promise<void> {
 					([id, neighbors]) => [id, neighbors.filter((n) => bandApIds.has(n))] as [string, string[]]
 				);
 
-			const availableColors = planningChannelNumbers(band as Band);
+			const availableColors = planningChannelNumbers(band);
+			if (!availableColors.length) throw new Error(`No available channels for ${band}`);
 			const bandFixed = fixedAssignments.filter(([id]) => bandApIds.has(id));
 
 			const result = await bridge.solve(
@@ -411,6 +422,7 @@ export async function runSolver(): Promise<void> {
 					timeout: 5000
 				}
 			);
+			if (generation !== solverGeneration) return;
 
 			const bandIndex = new Map(bandNodes.map((id, i) => [id, i]));
 			const neighbours = new Map(bandEdges);
@@ -424,7 +436,7 @@ export async function runSolver(): Promise<void> {
 			const widths = bandNodes.map(
 				(id) => apState.aps.find((ap) => ap.id === id)?.channelWidth ?? 20
 			);
-			const overlap = makeInterferenceLookup(bandNames, widths);
+			const overlap = makeInterferenceLookup(bandNames, widths, undefined, apState.regulatoryDomain);
 			// 图的权重，放在这个频段自己的下标空间里，加宽那一趟才分得清共用一个信道是便宜
 			// 还是贵。完全不冲突的位置是 0，也就是所有不是边的对。
 			const weightMatrix = new Float32Array(bandNodes.length * bandNodes.length);
@@ -438,7 +450,7 @@ export async function runSolver(): Promise<void> {
 			const candidates = bandNodes.map((id) => {
 				const ap = apState.aps.find((a) => a.id === id);
 				// 锁定的 AP 就是单元素列表，跟 worker 里的着色器完全一致。
-				if (!ap || ap.fixedChannel !== null) return [ap?.fixedChannel ?? availableColors[0]!];
+				if (!ap || pinnedIds.has(id)) return [bandFixed.find(([key]) => key === id)?.[1] ?? availableColors[0]!];
 				return planningCandidates(
 					ap.band,
 					apState.regulatoryDomain,
@@ -456,33 +468,23 @@ export async function runSolver(): Promise<void> {
 				pinnedFlags,
 				overlap
 			);
-			bandNodes.forEach((id, i) => mergedAssignment.set(id, spread[i]!));
-			for (const [id, ch] of result.assignment) {
-				// 锁定的 AP 保持 worker 被告知的那个信道，一个不改。
-				if (pinnedIds.has(id)) mergedAssignment.set(id, ch);
-			}
-			totalConflicts = [...totalConflicts, ...result.conflicts];
-			totalColors += result.colorCount;
-			totalTime += result.timeMs;
+			recordBand(merged, bandNodes, bandEdges, spread, bandFixed);
+			merged.timeMs += result.timeMs;
 		}
 
-		solverState.lastResult = {
-			assignment: mergedAssignment,
-			colorCount: totalColors,
-			conflicts: totalConflicts,
-			timeMs: totalTime
-		};
-		solverState.lastTiming = totalTime;
+		solverState.lastResult = merged;
+		solverState.lastTiming = merged.timeMs;
 		clearAssignments();
-		applyAssignments(mergedAssignment);
+		applyAssignments(merged.assignment);
 		apState.aps = [...apState.aps];
 		scheduleSave(true);
 		computeThroughput();
 		debug(`[solve] done in ${Math.round(performance.now() - started)} ms`);
 	} catch (err) {
+		if (generation !== solverGeneration) return;
 		solverState.error = err instanceof Error ? err.message : 'Solver failed';
 	} finally {
-		solverState.isRunning = false;
+		if (generation === solverGeneration) solverState.isRunning = false;
 	}
 }
 
@@ -490,28 +492,126 @@ export async function runComparison(): Promise<void> {
 	if (apState.aps.length === 0) return;
 	if (solverState.isRunning) return;
 
+	const generation = solverGeneration;
 	solverState.isRunning = true;
 	solverState.error = null;
 
 	try {
 		const graph = await buildSerializedGraph();
-		const availableColors = getColorOptions();
+		if (generation !== solverGeneration) return;
 		const fixedAssignments = getFixedAssignments();
+		const bands = new Set(apState.aps.map((ap) => ap.band));
 
-		const result = await bridge.compare(graph, {
-			availableColors,
-			fixedAssignments: fixedAssignments.length > 0 ? fixedAssignments : undefined,
-			timeout: 5000
+		type AlgoKey = Algorithm;
+		const algoTotals = new Map<
+			AlgoKey,
+			{
+				algorithm: AlgoKey;
+				assignment: Map<string, number>;
+				colorCount: number;
+				conflicts: [string, string][];
+				timeMs: number;
+			}
+		>();
+
+		for (const band of bands) {
+			const bandApIds = new Set(
+				apState.aps.filter((ap) => ap.band === band).map((ap) => ap.id)
+			);
+			const bandNodes = graph.nodes.filter((id) => bandApIds.has(id));
+			const bandEdges = graph.edges
+				.filter(([id]) => bandApIds.has(id))
+				.map(
+					([id, neighbors]) => [id, neighbors.filter((n) => bandApIds.has(n))] as [string, string[]]
+				);
+			const availableColors = planningChannelNumbers(band);
+			if (!availableColors.length) throw new Error(`No available channels for ${band}`);
+			const bandFixed = fixedAssignments.filter(([id]) => bandApIds.has(id));
+			const pinnedIds = new Set(bandFixed.map(([id]) => id));
+			const bandIndex = new Map(bandNodes.map((id, i) => [id, i]));
+			const neighbours = new Map(bandEdges);
+			const adjacency = bandNodes.map((id) =>
+				(neighbours.get(id) ?? [])
+					.map((n) => bandIndex.get(n))
+					.filter((n): n is number => n !== undefined)
+			);
+			const bandNames = bandNodes.map(() => band as string);
+			const widths = bandNodes.map(
+				(id) => apState.aps.find((ap) => ap.id === id)?.channelWidth ?? 20
+			);
+			const overlap = makeInterferenceLookup(bandNames, widths, undefined, apState.regulatoryDomain);
+			const weightMatrix = new Float32Array(bandNodes.length * bandNodes.length);
+			for (let i = 0; i < bandNodes.length; i++) {
+				for (const j of adjacency[i] ?? []) {
+					const key = [bandNodes[i]!, bandNodes[j]!].sort().join(':');
+					weightMatrix[i * bandNodes.length + j] = graph.weights.get(key) ?? 0;
+				}
+			}
+			const pinnedFlags = bandNodes.map((id) => pinnedIds.has(id));
+			const candidates = bandNodes.map((id) => {
+				const ap = apState.aps.find((a) => a.id === id);
+				if (!ap || pinnedIds.has(id)) {
+					return [bandFixed.find(([fid]) => fid === id)?.[1] ?? availableColors[0]!];
+				}
+				return planningCandidates(ap.band, apState.regulatoryDomain, ap.channelWidth).map(
+					(ch) => ch.number
+				);
+			});
+
+			const bandResult = await bridge.compare(
+				{ nodes: bandNodes, edges: bandEdges },
+				{
+					availableColors,
+					fixedAssignments: bandFixed.length > 0 ? bandFixed : undefined,
+					timeout: 5000
+				}
+			);
+			if (generation !== solverGeneration) return;
+
+			for (const entry of bandResult.results) {
+				const algo = entry.algorithm as AlgoKey;
+				const order = bandNodes.map((id) => entry.assignment.get(id) ?? availableColors[0]!);
+				const widened = widenAssignment(
+					order,
+					adjacency,
+					candidates,
+					overlap,
+					pinnedFlags,
+					weightMatrix
+				);
+				const spread = balanceAssignment(
+					widened,
+					adjacency,
+					bandNodes.map(() => availableColors),
+					pinnedFlags,
+					overlap
+				);
+				const agg = algoTotals.get(algo) ?? {
+					algorithm: algo,
+					assignment: new Map<string, number>(),
+					colorCount: 0,
+					conflicts: [],
+					timeMs: 0
+				};
+				recordBand(agg, bandNodes, bandEdges, spread, bandFixed);
+				agg.timeMs += entry.timeMs;
+				algoTotals.set(algo, agg);
+			}
+		}
+
+		const results = [...algoTotals.values()].sort((a, b) => {
+			if (a.conflicts.length !== b.conflicts.length) return a.conflicts.length - b.conflicts.length;
+			if (a.colorCount !== b.colorCount) return a.colorCount - b.colorCount;
+			return a.timeMs - b.timeMs;
 		});
 
-		solverState.comparisonResults = result;
+		solverState.comparisonResults = { results };
 
-		// 用最好的那次结果（信道最少、最快）
-		if (result.results.length > 0) {
-			const best = result.results[0]!;
+		if (results.length > 0) {
+			const best = results[0]!;
 			solverState.lastResult = best;
 			solverState.lastTiming = best.timeMs;
-			solverState.algorithm = best.algorithm as Algorithm;
+			solverState.algorithm = best.algorithm;
 			clearAssignments();
 			applyAssignments(best.assignment);
 			apState.aps = [...apState.aps];
@@ -519,9 +619,10 @@ export async function runComparison(): Promise<void> {
 			computeThroughput();
 		}
 	} catch (err) {
+		if (generation !== solverGeneration) return;
 		solverState.error = err instanceof Error ? err.message : 'Comparison failed';
 	} finally {
-		solverState.isRunning = false;
+		if (generation === solverGeneration) solverState.isRunning = false;
 	}
 }
 

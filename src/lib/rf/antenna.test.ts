@@ -23,6 +23,13 @@ const omni5 = defaultAntenna(null, '5ghz');
 const omni24 = defaultAntenna(null, '2.4ghz');
 
 describe('elevationGainDb', () => {
+	it('ignores azimuth directly below a directional AP and tolerates invalid widths', () => {
+		const panel = { ...omni5, azBeamwidthDeg: 90, facingDeg: 180 };
+		expect(antennaRayLossDb(panel, 3, 0, 0)).toBe(antennaLossDb(panel, 3, 0));
+		expect(defaultAntenna(NaN, '5ghz')).toEqual(omni5);
+		expect(elevationGainDb(20, { ...panel, beamwidthDeg: NaN })).toBe(0);
+	});
+
 	it('is 0 dB on the peak and −3 dB at the half-power angle', () => {
 		expect(elevationGainDb(0, omni5)).toBeCloseTo(0, 10);
 		expect(elevationGainDb(30, omni5)).toBeCloseTo(-3, 10);

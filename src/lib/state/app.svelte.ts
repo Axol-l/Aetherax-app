@@ -220,6 +220,10 @@ export function setTool(tool: ToolKind): void {
 		appState.planningDraft = [];
 		appState.planningDraftClosed = false;
 	}
+	if (current === 'wall') {
+		appState.wallVectorDraft = null;
+		appState.columnDraft = null;
+	}
 	if (current === 'surface') appState.surfaceDraft = null;
 
 	appState.tool = tool;

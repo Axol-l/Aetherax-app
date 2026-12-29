@@ -105,7 +105,8 @@ export function reflectionCoefficients(
 	wall: ReflectingWall,
 	band: Band,
 	cosTheta: number
-): { te: Complex; tm: Complex } {	const material = getMaterial(wall.material as WallMaterialId);
+): { te: Complex; tm: Complex } {
+	const material = getMaterial(wall.material as WallMaterialId);
 	if (!material.itu) {
 		return { te: { re: 0, im: 0 }, tm: { re: 0, im: 0 } };
 	}
@@ -121,12 +122,10 @@ export function reflectionCoefficients(
 		sigma,
 		frequencyGhz,
 		material.typicalThickness,
-		cosTheta
+		bucket / 40
 	);
-	const result = {
-		te: { re: rTe.re, im: rTe.im },
-		tm: { re: rTm.re, im: rTm.im }
-	};
+	// Both coefficients are already expressed in the fixed V/H basis.
+	const result = { te: rTe, tm: rTm };
 	coefficientFieldCache.set(key, result);
 	return result;
 }
@@ -157,7 +156,7 @@ export function reflectionPowerRatio(
 	const cached = coefficientCache.get(key);
 	if (cached !== undefined) return cached;
 
-	const { te, tm } = reflectionCoefficients(wall, band, cosTheta);
+	const { te, tm } = reflectionCoefficients(wall, band, bucket / 40);
 	const power = (te.re * te.re + te.im * te.im + tm.re * tm.re + tm.im * tm.im) / 2;
 	const result = Math.min(1, Math.max(0, power));
 	coefficientCache.set(key, result);
@@ -186,9 +185,10 @@ export function reflections(
 		const localIndex = candidateIndices ? candidateIndices[k]! : k;
 		const wall = walls[localIndex];
 		if (!wall) continue;
-		// 按墙中心到路径中点的距离剔除过远的墙。
-		const reach = Math.hypot((wall.ax + wall.bx) / 2 - midX, (wall.ay + wall.by) / 2 - midY);
-		if (reach > maxDistance) continue;
+		// A long wall can reflect near either end, far from its centre.
+		const dx = Math.max(0, Math.min(wall.ax, wall.bx) - midX, midX - Math.max(wall.ax, wall.bx));
+		const dy = Math.max(0, Math.min(wall.ay, wall.by) - midY, midY - Math.max(wall.ay, wall.by));
+		if (dx * dx + dy * dy > maxDistance * maxDistance) continue;
 
 		const hit = specularReflection(from, to, wall);
 		if (!hit) continue;

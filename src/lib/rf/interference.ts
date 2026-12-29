@@ -75,9 +75,28 @@ export function violatesAt(
 	channels: ArrayLike<number>,
 	count: number,
 	offset = 0,
-	bands?: ArrayLike<string> | null
+	bands?: ArrayLike<string> | null,
+	overlap: OverlapLookup = SAME_CHANNEL_OVERLAP
 ): boolean {
-	return interferenceAt(margins, channels, count, offset, bands, SAME_CHANNEL_OVERLAP) > 0;
+	return interferenceAt(margins, channels, count, offset, bands, overlap) > 0;
+}
+
+/** Two overlapping transmitters above the client’s clear-channel threshold. */
+export function contendsAt(
+	margins: ArrayLike<number>,
+	channels: ArrayLike<number>,
+	count: number,
+	offset: number,
+	limit: number,
+	overlap: OverlapLookup
+): boolean {
+	for (let i = 0; i < count; i++) {
+		if (!(margins[offset + i]! > limit)) continue;
+		for (let j = i + 1; j < count; j++) {
+			if (margins[offset + j]! > limit && overlap(i, channels[i]!, j, channels[j]!) > 0) return true;
+		}
+	}
+	return false;
 }
 
 /**

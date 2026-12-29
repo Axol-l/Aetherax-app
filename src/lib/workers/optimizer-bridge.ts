@@ -73,8 +73,17 @@ export class OptimizerBridge {
 				this.cleanup();
 			};
 			this.worker.onerror = (err) => {
-				this.pending?.reject(err);
+				const pending = this.pending;
 				this.cleanup();
+				this.worker?.terminate();
+				this.worker = null;
+				this.loadedGeometry = null;
+				pending?.reject(err);
+			};
+			this.worker.onmessageerror = () => {
+				const pending = this.pending;
+				this.cleanup();
+				pending?.reject(new Error('Optimiser worker message could not be deserialized'));
 			};
 		}
 		return this.worker;
@@ -192,6 +201,8 @@ export class OptimizerBridge {
 			powerLevelsDbm?: number[][];
 			/** 每米多少世界坐标单位，用来把功率换算成半径。 */
 			worldUnitsPerMeter?: number;
+			/** 客户端手持高度，米；用于甲板穿板判定。 */
+			clientHeightM?: number;
 			/**
 			 * 同层路径的垂直落差。
 			 * 它进的是穿墙步进的材质路径系数 —— 射线斜着穿墙，比平面上看过去走的材质更多。不传就不做修正。
@@ -240,7 +251,7 @@ export class OptimizerBridge {
 		}
 	): Promise<OptimizeResult> {
 		const runId = crypto.randomUUID();
-		const geometryId = this.geometryIdentity(wallMask, options);
+		const geometryId = this.geometryIdentity(wallMask, maskWidth, maskHeight, options);
 		return new Promise((resolve, reject) => {
 			const previous = this.pending;
 			if (previous) {
@@ -334,6 +345,7 @@ export class OptimizerBridge {
 				graphOnly: options?.graphOnly,
 				powerLevelsDbm: options?.powerLevelsDbm,
 				worldUnitsPerMeter: options?.worldUnitsPerMeter,
+				clientHeightM: options?.clientHeightM,
 				localVerticalDrop: options?.localVerticalDrop ?? 0,
 				wallBandWu: options?.wallBandWu,
 				minRoomRadiusWu: options?.minRoomRadiusWu,
@@ -343,50 +355,104 @@ export class OptimizerBridge {
 				payloadVersion: OPTIMIZER_PAYLOAD_VERSION,
 				coverageFloor: options?.coverageFloor
 			};
+			try {
+				worker.postMessage(msg, transferable);
+			} catch (err) {
+				this.cleanup();
+				reject(err);
+				return;
+			}
 			if (reuse) {
 				// 打这条日志，是因为这一下差着几百字节和上百 MB，而且缓存用错了平时根本看不出来。
 				debug(`[optimizer] reusing the plan the worker holds (${geometryId})`);
 			} else {
 				this.loadedGeometry = geometryId;
 			}
-			worker.postMessage(msg, transferable);
 		});
 	}
 
 	/**
 	 * 算出一次运行需要的户型几何编号。
 	 *
-	 * 这些数组是调用方缓存好的解码结果，同一份方案每次重跑都会交出同一批对象。
+	 * 这些数组是调用方缓存好的解码结果，同一份方案每次重跑都会交出同一批对象；
+	 * 同时纳入固定/跨层 AP 的坐标与射频参数，防止移动固定 AP 后错误复用旧几何。
 	 */
 	private geometryIdentity(
 		wallMask: Uint8Array,
+		maskWidth: number,
+		maskHeight: number,
 		options:
 			| {
 					materialMask?: Uint8Array | null;
 					roomTypeMask?: Uint8Array | null;
 					densityMap?: Float32Array | null;
+					medianDensity?: number;
 					columns?: readonly unknown[];
 					reflectingWalls?: readonly unknown[];
 					fixedAps?: ReadonlyArray<{
-						source?: { data: Uint8Array; materialMask?: Uint8Array | null } | null;
-						slabs?: ReadonlyArray<{ roomTypes?: Uint8Array | null }> | null;
+						x?: number;
+						y?: number;
+						interferenceRadius?: number;
+						signalScale?: number;
+						verticalGap?: number;
+						band?: string;
+						beamwidthDeg?: number;
+						aimDeg?: number;
+						mount?: string;
+						facingDeg?: number;
+						assignedChannel?: number | null;
+						fixedChannel?: number | null;
+						channelWidth?: number;
+						sourceT?: number;
+						targetT?: number;
+						source?: {
+							data: Uint8Array;
+							width?: number;
+							height?: number;
+							originX?: number;
+							originY?: number;
+							defaultMaterial?: number;
+							materialMask?: Uint8Array | null;
+						} | null;
+						slabs?: ReadonlyArray<{
+							t?: number;
+							share?: number;
+							width?: number;
+							height?: number;
+							originX?: number;
+							originY?: number;
+							roomTypes?: Uint8Array | null;
+						}> | null;
 					}>;
 				}
 			| undefined
 	): string {
-		const parts = [
+		const parts: Array<string | number> = [
 			inputId(wallMask),
+			maskWidth,
+			maskHeight,
 			inputId(options?.materialMask),
 			inputId(options?.roomTypeMask),
 			inputId(options?.densityMap),
+			options?.medianDensity ?? 0,
 			// These are rebuilt for every run, so use their content rather than array
 			// identity; otherwise the worker can never reuse the plan.
 			JSON.stringify(options?.columns ?? []),
 			JSON.stringify(options?.reflectingWalls ?? [])
 		];
 		for (const fixed of options?.fixedAps ?? []) {
-			parts.push(inputId(fixed.source?.data), inputId(fixed.source?.materialMask));
-			for (const slab of fixed.slabs ?? []) parts.push(inputId(slab.roomTypes));
+			parts.push(
+				`${fixed.x ?? 0}:${fixed.y ?? 0}:${fixed.interferenceRadius ?? 0}:${fixed.signalScale ?? 1}:${fixed.verticalGap ?? 0}:${fixed.band ?? ''}:${fixed.beamwidthDeg ?? ''}:${fixed.aimDeg ?? ''}:${fixed.mount ?? ''}:${fixed.facingDeg ?? ''}:${fixed.assignedChannel ?? ''}:${fixed.fixedChannel ?? ''}:${fixed.channelWidth ?? ''}:${fixed.sourceT ?? ''}:${fixed.targetT ?? ''}`,
+				inputId(fixed.source?.data),
+				inputId(fixed.source?.materialMask),
+				`${fixed.source?.originX ?? 0}:${fixed.source?.originY ?? 0}:${fixed.source?.defaultMaterial ?? 0}`
+			);
+			for (const slab of fixed.slabs ?? []) {
+				parts.push(
+					`${slab.t ?? 0}:${slab.share ?? 0}:${slab.originX ?? 0}:${slab.originY ?? 0}`,
+					inputId(slab.roomTypes)
+				);
+			}
 		}
 		return parts.join(',');
 	}
@@ -403,9 +469,11 @@ export class OptimizerBridge {
 	}
 
 	terminate(): void {
+		const pending = this.pending;
+		this.cleanup();
 		this.worker?.terminate();
 		this.worker = null;
 		this.loadedGeometry = null;
-		this.cleanup();
+		pending?.reject(new Error('Terminated'));
 	}
 }

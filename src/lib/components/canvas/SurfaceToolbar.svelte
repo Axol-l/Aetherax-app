@@ -50,14 +50,31 @@
 	);
 
 	let open = $state(false);
+	let materialWrap = $state<HTMLDivElement>();
+
+	$effect(() => {
+		if (!open) return;
+		function outside(e: PointerEvent) {
+			if (!materialWrap?.contains(e.target as Node)) open = false;
+		}
+		function escape(e: KeyboardEvent) {
+			if (e.key !== 'Escape') return;
+			e.stopPropagation();
+			open = false;
+		}
+		document.addEventListener('pointerdown', outside, true);
+		document.addEventListener('keydown', escape, true);
+		return () => {
+			document.removeEventListener('pointerdown', outside, true);
+			document.removeEventListener('keydown', escape, true);
+		};
+	});
 
 	function pick(id: SurfaceMaterialId | null): void {
 		onmaterial(id);
 		open = false;
 	}
 </script>
-
-<svelte:window onkeydown={open ? (e) => { if (e.key === 'Escape') open = false; } : undefined} />
 
 <div
 	class="surface-toolbar"
@@ -78,7 +95,7 @@
 		{/each}
 	</div>
 
-	<div class="material-wrap">
+	<div class="material-wrap" bind:this={materialWrap}>
 		<button
 			class="material no-press-scale"
 			aria-haspopup="listbox"

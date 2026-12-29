@@ -9,6 +9,7 @@ export function welshPowell(graph: Graph, options: SolverOptions): SolverResult 
 
 	if (options.fixedAssignments) {
 		for (const [node, color] of options.fixedAssignments) {
+			if (!uncolored.has(node)) continue;
 			assignment.set(node, color);
 			uncolored.delete(node);
 		}
@@ -40,6 +41,7 @@ export function welshPowell(graph: Graph, options: SolverOptions): SolverResult 
 				neighborColorCount.set(c, (neighborColorCount.get(c) ?? 0) + 1);
 			}
 		}
+		if (options.availableColors.length === 0) break;
 		let bestColor = options.availableColors[0]!;
 		let least = Infinity;
 		for (const color of options.availableColors) {

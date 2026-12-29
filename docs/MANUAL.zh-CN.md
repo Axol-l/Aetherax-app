@@ -1,6 +1,6 @@
 # Aetherax 使用说明书
 
-适用版本：Windows 桌面版 0.5.0。本手册按 English 界面编写；点击工具栏右侧的 EN/中 可以切换中文界面。
+适用版本：Windows 桌面版 1.0.0。本手册按 English 界面编写；点击工具栏右侧的 EN/中 可以切换中文界面。
 
 ## 目录
 
@@ -27,7 +27,7 @@
 
 ### 1.1 启动
 
-1. 运行安装包 Aetherax_0.1.0_x64-setup.exe，按向导完成安装。
+1. 运行安装包 Aetherax_1.0.0_x64-setup.exe，按向导完成安装。
 2. 从开始菜单或安装目录运行 Aetherax。
 3. 首次启动会显示欢迎窗口。点击 Get Started 进入主界面；勾选 Don't show this again 后不再显示。
 4. 如果窗口空白，安装 Microsoft Edge WebView2 Runtime 后重新启动。
@@ -37,12 +37,12 @@
 界面分为五个区域：
 
 1. 顶部工具栏：工程名、File 菜单、撤销、重做、单位切换、语言切换、帮助、侧栏开关。
-2. 左侧侧栏：Floorplan 与 APs 两个标签页，底部固定 Coverage、Placement optimiser 和 Placement advice。
+2. 右侧侧栏：Floorplan 与 APs 两个标签页，底部固定 Coverage、Placement optimiser 和 Placement advice。
 3. 中间画布：平面图、墙体、AP、热力图和各类覆盖物。
 4. 画布左下角 Layers 面板：图层开关、底图不透明度、视图角度、信号强度色标。
 5. 底部状态栏：缩放比例、Fit 按钮、单层/平铺/堆叠/3D 视图切换。
 
-顶部工具栏的工程名可以双击改名，输入后按 Enter 确认，按 Esc 取消。帮助按钮打开版本信息、快捷键和入门说明。
+顶部工具栏的工程名可以双击改名，输入后按 Enter 确认，按 Esc 取消。帮助按钮打开内置使用手册。
 
 ## 2. 工程与文件
 

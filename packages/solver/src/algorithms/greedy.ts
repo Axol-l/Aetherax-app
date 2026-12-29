@@ -7,8 +7,9 @@ export function greedy(graph: Graph, options: SolverOptions): SolverResult {
 	const assignment = new Map<string, number>();
 
 	if (options.fixedAssignments) {
+		const nodes = new Set(graph.nodes);
 		for (const [node, color] of options.fixedAssignments) {
-			assignment.set(node, color);
+			if (nodes.has(node)) assignment.set(node, color);
 		}
 	}
 

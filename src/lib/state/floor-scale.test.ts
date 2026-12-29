@@ -116,6 +116,15 @@ describe('setFloorScale', () => {
 		expect(ap.interferenceRadius).toBe(Math.round(15 * 50));
 	});
 
+	it('rescales power-derived AP radii on the first calibration of a floor', () => {
+		seed();
+		floorState.floors[0]!.calibration = null;
+		const ap = apState.aps.find((a) => a.id === 'a1')!;
+		ap.interferenceRadius = radiusFromPower(20, '5ghz', DEFAULT_WUPM);
+		setFloorScale('f1', 50);
+		expect(ap.interferenceRadius).toBeCloseTo(radiusFromPower(20, '5ghz', 50), -1);
+	});
+
 	it('refuses a scale that is not a positive number', () => {
 		seed();
 		setFloorScale('f1', Number.NaN);

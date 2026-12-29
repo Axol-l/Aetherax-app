@@ -6,7 +6,7 @@
 
 import { WALL_MATERIALS, type WallMaterialId } from '$lib/domain/materials.js';
 import { fillParallelGaps } from './morphology.js';
-import { segmentsFromSvg, collapseOpenings, mergeOpeningsIntoWalls } from './svg-walls.js';
+import { matrixOf, segmentsFromSvg, collapseOpenings, mergeOpeningsIntoWalls } from './svg-walls.js';
 import type { WallMaskData } from '$state/wall-state.svelte.js';
 import {
 	classifyVectorElements,
@@ -132,6 +132,9 @@ export async function detectVectorFloorplan(
 	const source = doc.querySelector('svg');
 	if (!source) return null;
 
+	// 先消毒 SVG 树，去除脚本、事件处理器、外部资源与危险元素，避免挂载到 document.body 时执行恶意内容。
+	sanitizeSvgTree(source);
+
 	// `<use>` 渲染出的几何不会被分类器看到：被引用的节点位于 `<defs>` 中，
 	// `selectDrawableElements` 会跳过它们，而 `<use>` 本身又不是形状。
 	// 因此先展开引用，使这些几何参与分类。
@@ -208,19 +211,27 @@ export async function detectVectorFloorplan(
 		};
 
 		// 图元包围盒使用渲染像素，确保高亮落在图纸上。
-		const elements: ReviewableElement[] = effective.map((c, i) => ({
-			id: i,
-			role: c.role,
-			reason: c.reason,
-			tag: c.tag,
-			name: c.name,
-			box: {
-				x: Math.round(c.x * scale),
-				y: Math.round(c.y * scale),
-				w: Math.round(c.width * scale),
-				h: Math.round(c.height * scale)
-			}
-		}));
+		const elements: ReviewableElement[] = effective.map((item, i) => {
+			// getBBox is local. Use the same ancestor transforms as segmentsFromSvg.
+			const [a, b, c, d, e, f] = matrixOf(drawables[i]!, svg);
+			const x = a * item.x + c * item.y + e - contentBox.x;
+			const y = b * item.x + d * item.y + f - contentBox.y;
+			const ux = a * item.width, uy = b * item.width;
+			const vx = c * item.height, vy = d * item.height;
+			return {
+				id: i,
+				role: item.role,
+				reason: item.reason,
+				tag: item.tag,
+				name: item.name,
+				box: {
+					x: Math.round((x + Math.min(0, ux) + Math.min(0, vx)) * scale),
+					y: Math.round((y + Math.min(0, uy) + Math.min(0, vy)) * scale),
+					w: Math.round((Math.abs(ux) + Math.abs(vx)) * scale),
+					h: Math.round((Math.abs(uy) + Math.abs(vy)) * scale)
+				}
+			};
+		});
 
 		const materialMask = material.some((m) => m !== defaultMaterial)
 			? {
@@ -289,26 +300,83 @@ function countRole(classified: ClassifiedElement[], role: ElementRole): number {
 	return classified.filter((c) => c.role === role).length;
 }
 
+const DANGEROUS_SVG_TAGS =
+	'script, foreignObject, iframe, object, embed, audio, video, animate, set, animateMotion, animateTransform, handler, listener';
+
+const MAX_EXPANDED_SVG_NODES = 50_000;
+
+/**
+ * 清理外部 SVG 树中的潜在 XSS 与外联资源，仅保留安全矢量几何与本地 `#id` 样式。
+ */
+function sanitizeSvgTree(svg: SVGSVGElement): void {
+	for (const el of Array.from(svg.querySelectorAll(DANGEROUS_SVG_TAGS))) {
+		el.remove();
+	}
+
+	const sanitizeElement = (el: Element): void => {
+		for (const attr of Array.from(el.attributes)) {
+			const name = attr.name.toLowerCase();
+			const value = attr.value.trim();
+			if (name.startsWith('on')) {
+				el.removeAttribute(attr.name);
+				continue;
+			}
+			if (name === 'href' || name === 'xlink:href') {
+				if (!value.startsWith('#')) {
+					el.removeAttribute(attr.name);
+				}
+				continue;
+			}
+			if (name === 'style') {
+				if (/(?:javascript:|expression\s*\(|@import|url\s*\(\s*['"]?(?!#))/i.test(value)) {
+					el.removeAttribute(attr.name);
+				}
+			}
+		}
+		if (el.tagName.toLowerCase() === 'style' && el.textContent) {
+			el.textContent = el.textContent
+				.replace(/@import[^;]*;?/gi, '')
+				.replace(/url\s*\(\s*(['"]?)(?!#)[^)]*\1\s*\)/gi, 'none');
+		}
+	};
+
+	sanitizeElement(svg);
+	for (const el of Array.from(svg.querySelectorAll('*'))) {
+		sanitizeElement(el);
+	}
+}
+
+/** 按精确 id 在 SVG 内查找目标元素，避免把任意 href 当作 CSS 选择器。 */
+function findElementById(svg: SVGSVGElement, id: string): Element | null {
+	if (!id) return null;
+	if (svg.getAttribute('id') === id) return svg;
+	for (const el of Array.from(svg.querySelectorAll('[id]'))) {
+		if (el.getAttribute('id') === id) return el;
+	}
+	return null;
+}
+
 /**
  * 将每个 `<use>` 就地替换为它引用内容的副本。
  * 被引用节点通常位于 `<defs>` 中，分类器会跳过它们，不展开就会漏掉通过 `<use>` 复用的几何；
- * `<symbol>` 因自带 `viewBox` 而保留原样，最多执行 4 轮以避免引用环。
+ * `<symbol>` 因自带 `viewBox` 而保留原样，最多执行 4 轮且限制节点总数，避免引用环或指数膨胀。
  */
 function expandUse(svg: SVGSVGElement): void {
 	const SVG_NS = 'http://www.w3.org/2000/svg';
+	let totalNodes = svg.querySelectorAll('*').length;
 	for (let pass = 0; pass < 4; pass++) {
 		let expanded = 0;
 		for (const use of Array.from(svg.querySelectorAll('use'))) {
-			const href = use.getAttribute('href') ?? use.getAttribute('xlink:href') ?? '';
+			if (totalNodes >= MAX_EXPANDED_SVG_NODES) return;
+			const href = (use.getAttribute('href') ?? use.getAttribute('xlink:href') ?? '').trim();
 			if (!href.startsWith('#')) continue;
-			let target: Element | null = null;
-			try {
-				target = svg.querySelector(href);
-			} catch {
-				// id 无法由 querySelector 表达，因而没有可解析的目标。
-				continue;
-			}
+			const target = findElementById(svg, href.slice(1));
 			if (!target || target.tagName.toLowerCase() === 'symbol') continue;
+			// 禁止祖先自引用环，防止克隆自身。
+			if (target === use || target.contains(use)) continue;
+
+			const cloneSize = 1 + target.querySelectorAll('*').length;
+			if (totalNodes + cloneSize > MAX_EXPANDED_SVG_NODES) return;
 
 			const group = svg.ownerDocument.createElementNS(SVG_NS, 'g');
 			const x = use.getAttribute('x') ?? '0';
@@ -316,11 +384,13 @@ function expandUse(svg: SVGSVGElement): void {
 			const transform = use.getAttribute('transform');
 			group.setAttribute('transform', `${transform ? `${transform} ` : ''}translate(${x},${y})`);
 			for (const attr of Array.from(use.attributes)) {
-				if (/^(x|y|href|xlink:href|transform|id)$/.test(attr.name)) continue;
+				const lower = attr.name.toLowerCase();
+				if (/^(x|y|href|xlink:href|transform|id)$/.test(lower) || lower.startsWith('on')) continue;
 				group.setAttribute(attr.name, attr.value);
 			}
 			group.appendChild(target.cloneNode(true));
 			use.replaceWith(group);
+			totalNodes += cloneSize;
 			expanded++;
 		}
 		if (expanded === 0) return;

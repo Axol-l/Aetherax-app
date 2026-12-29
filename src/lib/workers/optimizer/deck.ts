@@ -14,6 +14,8 @@ import type { EvalContext } from './types.js';
  */
 export function deckLossAt(ctx: EvalContext, x: number, y: number, gapWu: number): number {
 	if (ctx.surfaces.length === 0) return 0;
-	const crossing = deckCrossing(ctx.surfaces, x, y, gapWu / (ctx.wupm || 1));
+	// gapWu = (apZ - clientHeightM - deckTop) * wupm；甲板穿越要求 apZ - deckTop < -thickness。
+	const gateGapM = gapWu / (ctx.wupm || 1) + ctx.clientHeightM;
+	const crossing = deckCrossing(ctx.surfaces, x, y, gateGapM);
 	return crossing ? crossing.lossDb : 0;
 }

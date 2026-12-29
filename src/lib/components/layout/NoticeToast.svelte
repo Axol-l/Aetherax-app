@@ -9,13 +9,14 @@
 	import { motionDuration } from '$lib/motion.js';
 
 	/**
-	 * Put the notice away.
+	 * Put the notice away. Matches the exact priority order of `text` so clicking
+	 * dismiss always clears the message currently on screen.
 	 */
 	function dismiss(): void {
 		if (appState.storageNotice) appState.storageNotice = null;
 		else if (appState.placementNotice) appState.placementNotice = null;
-		else if (appState.outsideNotice) appState.outsideNotice = null;
 		else if (appState.columnNotice) appState.columnNotice = null;
+		else if (appState.outsideNotice) appState.outsideNotice = null;
 		else appState.staleSettingsNotice = null;
 	}
 
@@ -30,49 +31,51 @@
 	const walls = $derived(appState.wallNotice);
 </script>
 
-{#if text}
-	<div
-		class="notice"
-		role="status"
-		aria-live="polite"
-		transition:fly={{ y: 6, duration: motionDuration(160), opacity: 0 }}
-	>
-		<Icon name="warning" size={16} />
-		<p>{text}</p>
-		<button class="dismiss" title={t('Dismiss')} aria-label={t('Dismiss')} onclick={dismiss}>
-			<Icon name="x" size={12} />
-		</button>
-	</div>
-{/if}
+{#if text || walls || saved}
+	<div class="notice-stack">
+		{#if walls}
+			<div
+				class="notice saved"
+				role="status"
+				aria-live="polite"
+				transition:fly={{ y: 6, duration: motionDuration(160), opacity: 0 }}
+			>
+				<Icon name="check" size={13} />
+				<p>{walls}</p>
+			</div>
+		{/if}
 
-{#if walls}
-	<div
-		class="notice saved"
-		class:stacked={text !== null || saved !== null}
-		role="status"
-		aria-live="polite"
-		transition:fly={{ y: 6, duration: motionDuration(160), opacity: 0 }}
-	>
-		<Icon name="check" size={13} />
-		<p>{walls}</p>
-	</div>
-{/if}
+		{#if saved}
+			<div
+				class="notice saved"
+				role="status"
+				aria-live="polite"
+				transition:fly={{ y: 6, duration: motionDuration(160), opacity: 0 }}
+			>
+				<Icon name="check" size={13} />
+				<p>{saved}</p>
+			</div>
+		{/if}
 
-{#if saved}
-	<div
-		class="notice saved"
-		class:stacked={text !== null}
-		role="status"
-		aria-live="polite"
-		transition:fly={{ y: 6, duration: motionDuration(160), opacity: 0 }}
-	>
-		<Icon name="check" size={13} />
-		<p>{saved}</p>
+		{#if text}
+			<div
+				class="notice"
+				role="status"
+				aria-live="polite"
+				transition:fly={{ y: 6, duration: motionDuration(160), opacity: 0 }}
+			>
+				<Icon name="warning" size={16} />
+				<p>{text}</p>
+				<button class="dismiss" title={t('Dismiss')} aria-label={t('Dismiss')} onclick={dismiss}>
+					<Icon name="x" size={12} />
+				</button>
+			</div>
+		{/if}
 	</div>
 {/if}
 
 <style>
-	.notice {
+	.notice-stack {
 		/* Absolute inside the canvas area: the canvas shrinks when the sidebar opens,
 		   and the notice moves with it rather than landing under the panel. */
 		position: absolute;
@@ -80,6 +83,14 @@
 		bottom: var(--space-4);
 		/* Over the canvas and the toolbar, under a dialog: it must not cover a modal. */
 		z-index: 90;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-end;
+		gap: var(--space-2);
+		pointer-events: none;
+	}
+
+	.notice {
 		display: flex;
 		gap: var(--space-2);
 		align-items: flex-start;
@@ -143,10 +154,5 @@
 	.notice.saved p {
 		font-size: var(--text-sm);
 		line-height: 1.4;
-	}
-
-	/* Above the warning when both are up, so neither hides the other. */
-	.notice.stacked {
-		bottom: calc(var(--space-4) + 46px);
 	}
 </style>

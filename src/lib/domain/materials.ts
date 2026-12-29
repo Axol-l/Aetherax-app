@@ -124,7 +124,7 @@ export const ATTENUATING_MATERIAL_IDS: readonly WallMaterialId[] = WALL_MATERIAL
 
 /** 是否为零衰减隔断：分隔空间但不吸收信号。 */
 export function isVirtualMaterial(id: WallMaterialId): boolean {
-	const m = WALL_MATERIALS[id];
+	const m = WALL_MATERIALS[id] ?? customMaterials.find((material) => material.id === id);
 	return m != null && Object.values(m.dbPerMeter).every((db) => db === 0);
 }
 
@@ -180,6 +180,14 @@ let customMaterials: WallMaterial[] = [];
 
 export function registerCustomMaterials(materials: readonly WallMaterial[]): void {
 	customMaterials = [...materials];
+	// 自定义材质变更后立即清空标量与斜入射损耗缓存，避免长期存活的 Worker 沿用旧值。
+	flatCache.clear();
+	angleLossCache.clear();
+}
+
+/** 当前已注册的用户自定义材质副本（供 Worker 同步）。 */
+export function getCustomMaterials(): readonly WallMaterial[] {
+	return customMaterials;
 }
 
 /** 内置材质加上用户自定义材质，所有查表都应使用这张表。 */
@@ -213,7 +221,9 @@ export function getWallLossDbAtAngle(
 	const key = `${id}:${band}:${bucket}`;
 	const cached = angleLossCache.get(key);
 	if (cached !== undefined) return cached;
-	const value = ituWallLossDb(m.itu, BAND_FREQUENCY_GHZ[band], m.typicalThickness, cos);
+	// 用分桶中心值计算，避免同一桶的缓存值依赖首次命中的调用顺序。
+	const quantizedCos = Math.min(1, Math.max(0.05, bucket / 40));
+	const value = ituWallLossDb(m.itu, BAND_FREQUENCY_GHZ[band], m.typicalThickness, quantizedCos);
 	angleLossCache.set(key, value);
 	return value;
 }

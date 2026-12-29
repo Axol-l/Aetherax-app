@@ -37,8 +37,8 @@ export function invert(m: Matrix2D): Matrix2D {
 	const [a, b, c, d, e, f] = m;
 	const det = a * d - b * c;
 
-	if (det === 0) {
-		throw new Error('Matrix is not invertible: determinant is 0');
+	if (!Number.isFinite(det) || Math.abs(det) < 1e-12) {
+		throw new Error('Matrix is not invertible: invalid or near-zero determinant');
 	}
 
 	const invDet = 1 / det;

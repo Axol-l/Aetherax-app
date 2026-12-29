@@ -14,9 +14,9 @@ describe('channel overlap lookup', () => {
 	});
 
 	it('grades two 80 MHz channels by the spectrum they share', () => {
-		expect(five(0, 36, 1, 40)).toBeCloseTo(0.75, 6);
-		expect(five(0, 36, 1, 44)).toBeCloseTo(0.5, 6);
-		expect(five(0, 36, 1, 48)).toBeCloseTo(0.25, 6);
+		expect(five(0, 36, 1, 40)).toBe(1);
+		expect(five(0, 36, 1, 44)).toBe(1);
+		expect(five(0, 36, 1, 48)).toBe(1);
 		expect(five(0, 36, 1, 149)).toBe(0);
 	});
 
@@ -36,10 +36,9 @@ describe('channel overlap lookup', () => {
 		const mixed = makeOverlapLookup(['5ghz', '5ghz'], [20, 80]);
 		// 20 MHz 信道完全落在 80 MHz 信道内，共享其全部频谱。
 		expect(mixed(0, 40, 1, 36)).toBe(1);
-		// 较窄信道只有一半频谱与较宽信道重叠。
-		expect(mixed(0, 48, 1, 40)).toBeCloseTo(0.5, 6);
+		expect(mixed(0, 48, 1, 40)).toBe(1);
 		// 两者频谱完全不相交时为 0。
-		expect(mixed(0, 48, 1, 36)).toBe(0);
+		expect(mixed(0, 52, 1, 36)).toBe(0);
 	});
 
 	it('treats a missing width as 20 MHz, the only universally clean width', () => {

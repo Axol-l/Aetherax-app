@@ -112,6 +112,16 @@ describe('bestDiffraction', () => {
 		expect(scaled.lossDb).toBeCloseTo(plain.lossDb, 6);
 	});
 
+	it('skips a straight seam but keeps both ends of a 2D wall', () => {
+		const edges = edgesOf([
+			{ ax: 0, ay: 0, bx: 5, by: 5, material: 0 },
+			{ ax: 10, ay: 10, bx: 5, by: 5, material: 0 }
+		], -1);
+		expect(edges.map((edge) => edge.x)).toEqual([0, 10]);
+		expect(edges[0]?.heightWu).toBeUndefined();
+		expect(knifeEdgeLossDb(-0.79, 4, 4, 1)).toBe(0);
+	});
+
 	it('finds both ends of every wall, and remembers which walls meet there', () => {
 		const edgesOfWalls = edgesOf([
 			{ ax: 0, ay: 0, bx: 10, by: 0, material: 0 },

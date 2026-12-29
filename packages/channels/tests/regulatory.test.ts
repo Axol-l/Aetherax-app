@@ -8,6 +8,22 @@ import {
 import { channelsInterfere } from '../src/overlap.js';
 
 describe('getAvailableChannels', () => {
+	it('limits ETSI primaries and bonded groups', () => {
+		const options = { includeDfs: true };
+		expect(getAvailableChannels('6ghz', 'etsi').at(-1)?.number).toBe(93);
+		expect(getAvailableChannels('5ghz', 'etsi', options).map((ch) => ch.number)).not.toContain(144);
+		expect(planningCandidates('5ghz', 'etsi', 80, options).map((ch) => ch.number)).not.toContain(132);
+		expect(planningChannels('6ghz', 'etsi', 320)).toHaveLength(1);
+	});
+
+	it('orders preferred scanning channels before the other 6 GHz primaries', () => {
+		for (const width of [20, 80] as const) {
+			const channels = planningChannels('6ghz', 'etsi', width);
+			expect(channels.slice(0, 6).map((ch) => ch.number)).toEqual([5, 21, 37, 53, 69, 85]);
+			expect(planningCandidates('6ghz', 'etsi', width).slice(0, channels.length)).toEqual(channels);
+		}
+	});
+
 	it('FCC 2.4 GHz returns 11 channels', () => {
 		const channels = getAvailableChannels('2.4ghz', 'fcc');
 		expect(channels).toHaveLength(11);

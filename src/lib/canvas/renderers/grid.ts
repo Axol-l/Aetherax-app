@@ -38,11 +38,7 @@ export class GridLayer implements Layer {
 				minor = wupf * 5; // 5 英尺
 				major = wupf * 25; // 25 英尺
 
-				const screenMinor = minor * zoom;
-				if (screenMinor < 8) {
-					minor = wupf * 25;
-					major = wupf * 100;
-				} else if (screenMinor > 60) {
+				if (minor * zoom > 60) {
 					minor = wupf; // 1 英尺
 					major = wupf * 5;
 				}
@@ -52,18 +48,21 @@ export class GridLayer implements Layer {
 				unitLabel = 'm';
 				minor = wupm; // 1 米
 				major = wupm * 5; // 5 米
-
-				const screenMinor = minor * zoom;
-				if (screenMinor < 8) {
-					minor = wupm * 5;
-					major = wupm * 25;
-				}
 			}
 		} else {
 			// 未标定：使用像素网格
 			minor = 20;
 			major = 100;
 		}
+
+		let screenMinor = minor * zoom;
+		let steps = 0;
+		while (screenMinor < 8 && steps++ < 24) {
+			minor *= 5;
+			major = minor * (this.unitSystem === 'imperial' ? 4 : 5);
+			screenMinor = minor * zoom;
+		}
+		if (screenMinor < 8 || !Number.isFinite(screenMinor)) return;
 
 		const showMinor = zoom >= 0.3;
 

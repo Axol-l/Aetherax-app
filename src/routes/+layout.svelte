@@ -8,15 +8,19 @@
 	import { onMount } from 'svelte';
 	import { restoreLocale } from '$state/i18n.svelte';
 	import { installUnloadFlush } from '$state/persistence.svelte';
-	import { runGpuDirectProbe } from '$lib/gpu/direct-field.js';
-	import { runGpuPerApProbe } from '$lib/gpu/direct-field-per-ap.js';
-	import { runProductionProbe } from '$lib/gpu/production-direct.js';
 
 	let { children } = $props();
 
 	onMount(() => {
 		if (!new URLSearchParams(location.search).has('gpuProbe')) return;
-		void runGpuDirectProbe().then(async (result) => {
+		void (async () => {
+			const [{ runGpuDirectProbe }, { runGpuPerApProbe }, { runProductionProbe }] =
+				await Promise.all([
+					import('$lib/gpu/direct-field.js'),
+					import('$lib/gpu/direct-field-per-ap.js'),
+					import('$lib/gpu/production-direct.js')
+				]);
+			const result = await runGpuDirectProbe();
 			(window as Window & { __aetheraxGpuProbe?: unknown }).__aetheraxGpuProbe = result;
 			document.documentElement.dataset.gpuProbe = result.supported ? 'ok' : 'unsupported';
 			// Run the per-AP probe after the strongest-AP one so the two do not compete
@@ -33,7 +37,7 @@
 			document.documentElement.dataset.gpuProductionProbe = production.supported
 				? 'ok'
 				: 'unsupported';
-		});
+		})();
 	});
 
 	// Once, before the rest of the tree renders: the interface language is a stored

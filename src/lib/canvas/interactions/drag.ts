@@ -4,6 +4,7 @@ import { scheduleSave } from '$state/persistence.svelte.js';
 import { canvasState, isSelected } from '$state/canvas.svelte.js';
 import { facingFollowsWall, type WallSnap } from '$state/wall-snap.js';
 import { apState, beginMove, faceAp, moveAp } from '$state/ap-state.svelte.js';
+import { floorState } from '$state/floor-state.svelte.js';
 
 /**
  * 世界坐标点附近最近的墙体，由视图按帧提供。
@@ -15,6 +16,7 @@ export class DragHandler {
 	private engine: CanvasEngine;
 	private wallProbe: WallProbe | undefined;
 	private _isDragging = false;
+	private didMove = false;
 	private dragApId: string | null = null;
 	private startWorld = { x: 0, y: 0 };
 	private apStartPositions: Map<string, { x: number; y: number }> = new Map();
@@ -32,19 +34,20 @@ export class DragHandler {
 	handlePointerDown(e: PointerEvent): boolean {
 		const rect = this.engine.canvas.getBoundingClientRect();
 		const screenPoint = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-		const hit = hitTest(screenPoint, this.engine.camera, apState.aps);
+		const floorAps = apState.aps.filter((ap) => ap.floorId === floorState.currentFloorId);
+		const hit = hitTest(screenPoint, this.engine.camera, floorAps);
 
 		if (hit && isSelected(hit.id)) {
-			beginMove();
 			this._isDragging = true;
+			this.didMove = false;
 			this.dragApId = hit.id;
 			this.startWorld = this.engine.camera.screenToWorld(screenPoint);
 
-			// 记录所有选中 AP 的起始位置
+			// 记录当前楼层选中 AP 的起始位置（延后至实际移动时再 pushState，避免单击污染撤销栈）
 			this.apStartPositions.clear();
 			this.followsWall.clear();
 			for (const id of canvasState.selectedApIds) {
-				const ap = apState.aps.find((a) => a.id === id);
+				const ap = floorAps.find((a) => a.id === id);
 				if (ap) {
 					this.apStartPositions.set(id, { x: ap.x, y: ap.y });
 					if (ap.mount === 'wall' && this.wallProbe) {
@@ -85,8 +88,12 @@ export class DragHandler {
 		const dx = worldPoint.x - this.startWorld.x;
 		const dy = worldPoint.y - this.startWorld.y;
 
-		// A plain click selects an AP but must not enter the drag/loading path.
-		if (!canvasState.isDragging && dx === 0 && dy === 0) return;
+		// A plain click selects an AP but must not enter the drag/loading path or push undo.
+		if (!this.didMove && dx === 0 && dy === 0) return;
+		if (!this.didMove) {
+			beginMove();
+			this.didMove = true;
+		}
 		canvasState.isDragging = true;
 
 		// 按位移量移动所有选中的 AP
@@ -127,13 +134,26 @@ export class DragHandler {
 			this.frame = null;
 		}
 		if (this._isDragging) {
+			const moved = this.didMove;
 			this._isDragging = false;
+			this.didMove = false;
 			this.dragApId = null;
 			canvasState.isDragging = false;
 			this.apStartPositions.clear();
 			this.followsWall.clear();
-			scheduleSave();
+			if (moved) scheduleSave();
 		}
+	}
+
+	destroy(): void {
+		if (this.frame !== null) {
+			cancelAnimationFrame(this.frame);
+			this.frame = null;
+		}
+		this.pending = null;
+		this._isDragging = false;
+		this.didMove = false;
+		canvasState.isDragging = false;
 	}
 
 	get isDragging(): boolean {

@@ -78,7 +78,7 @@ export function channelCenterMhz(
 	band: Band,
 	primary: number,
 	width: ChannelWidth,
-	_domain: RegulatoryDomain = 'fcc'
+	domain: RegulatoryDomain = 'fcc'
 ): number | null {
 	const primaryMhz = primaryFrequency(band, primary);
 	if (primaryMhz === null) return null;
@@ -99,11 +99,28 @@ export function channelCenterMhz(
 	}
 
 	/*
-	 * 6 GHz 以 20 MHz 为步长，40/80/160/320 MHz 的中心就是分组的中点。
-	 * 2.4 GHz 的 40 MHz 由两个相邻的 20 MHz 组成；没有分组时退回主信道中心。
+	 * 6 GHz 按 IEEE 802.11ax/be 固定 20 MHz 栅格分组（5945–7125 MHz，共 59 个信道）：
+	 * 无论主信道在组内哪个位置（特别是 PSC 信道 5/21/37…），同一宽信道组共享同一中心频率。
 	 */
-	if (band === '6ghz') return primaryMhz + width / 2 - 10;
-	if (band === '2.4ghz' && width === 40) return primaryMhz + 10;
+	if (band === '6ghz') {
+		const k = (primary - 1) / 4;
+		if (!Number.isInteger(k) || k < 0 || k > 58) return primaryMhz;
+		if (width === 40 && k <= 57) return 5965 + 40 * Math.floor(k / 2);
+		if (width === 80 && k <= 55) return 5985 + 80 * Math.floor(k / 4);
+		if (width === 160 && k <= 55) return 6025 + 160 * Math.floor(k / 8);
+		if (width === 320 && k <= 55) {
+			// 320-1 覆盖 1–189（k=0..47）；193–221（k=48..55）属于 320-2 最高组 161–221（中心 6945 MHz）。
+			if (k <= 47) return 6105 + 320 * Math.floor(k / 16);
+			return 6945;
+		}
+		return primaryMhz;
+	}
+
+	// 2.4 GHz 40 MHz：低端用 HT40+（+10 MHz），高端用 HT40-（-10 MHz）确保不越出监管频段。
+	if (band === '2.4ghz' && width === 40) {
+		const maxCh = domain === 'fcc' ? 11 : 13;
+		return primary <= maxCh - 4 ? primaryMhz + 10 : primaryMhz - 10;
+	}
 	return primaryMhz;
 }
 
@@ -134,10 +151,6 @@ function overlapMhz(a: ChannelOccupancy, b: ChannelOccupancy): number {
 	return Math.max(0, Math.min(a.highMhz, b.highMhz) - Math.max(a.lowMhz, b.lowMhz));
 }
 
-function contains(outer: ChannelOccupancy, inner: ChannelOccupancy): boolean {
-	return outer.lowMhz <= inner.lowMhz && outer.highMhz >= inner.highMhz;
-}
-
 function edgeGapMhz(a: ChannelOccupancy, b: ChannelOccupancy): number {
 	if (a.highMhz <= b.lowMhz) return b.lowMhz - a.highMhz;
 	if (b.highMhz <= a.lowMhz) return a.lowMhz - b.highMhz;
@@ -147,9 +160,9 @@ function edgeGapMhz(a: ChannelOccupancy, b: ChannelOccupancy): number {
 /**
  * 干扰 AP 对服务 AP 的功率权重。
  *
- * - 同中心或包含关系：只按服务带宽中被占用的比例，不再乘 ACIR；
- * - 部分重叠的邻道：比例 × 10^(-ACIR/10)；
- * - 不重叠但边缘间隔不超过 ADJACENT_GAP_MHZ：最低泄漏权重；
+ * - 通带直接重叠（含同中心、包含及 2.4 GHz 部分重叠）：重叠部分直接落入接收机通带，
+ *   按服务带宽被占比例 `overlap / server.width` 计权（不乘 ACIR，避免重叠信道反而低于不重叠邻道）；
+ * - 不重叠但边缘间隔不超过 ADJACENT_GAP_MHZ：邻道滤波泄漏权重 `10^(-ACIR/10)`；
  * - 更远或不同频段：0；
  * - 缺少信道信息：1（保守地按同频处理，调用方应提示）。
  */
@@ -167,13 +180,7 @@ export function channelInterferenceWeight(
 	const acir = 10 ** (-Math.max(0, acirDb) / 10);
 	const overlap = overlapMhz(s, i);
 	if (overlap > 0) {
-		const fraction = Math.min(1, overlap / s.width);
-		const sameCenter = Math.abs(s.centerMhz - i.centerMhz) < 1e-6;
-		// A wider interferer covering the server is co-channel inside the server's
-		// band; a wider server containing a narrow interferer only receives the
-		// fraction of that interferer's power that falls inside its own band.
-		if (sameCenter || contains(i, s) || contains(s, i)) return fraction;
-		return fraction * acir;
+		return Math.min(1, overlap / s.width);
 	}
 
 	return edgeGapMhz(s, i) <= ADJACENT_GAP_MHZ ? acir : 0;

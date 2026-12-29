@@ -10,6 +10,7 @@ export function dsatur(graph: Graph, options: SolverOptions): SolverResult {
 
 	if (options.fixedAssignments) {
 		for (const [node, color] of options.fixedAssignments) {
+			if (!uncolored.has(node)) continue;
 			assignment.set(node, color);
 			uncolored.delete(node);
 		}

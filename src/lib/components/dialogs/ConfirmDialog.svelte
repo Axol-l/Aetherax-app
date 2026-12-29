@@ -27,8 +27,16 @@
 
 	function handleKeyDown(e: KeyboardEvent) {
 		if (!open) return;
-		if (e.key === 'Escape') open = false;
-		if (e.key === 'Enter') { e.preventDefault(); handleConfirm(); }
+		if (e.key === 'Escape') {
+			e.preventDefault();
+			open = false;
+			return;
+		}
+		if (e.key === 'Enter') {
+			if (document.activeElement instanceof HTMLButtonElement) return;
+			e.preventDefault();
+			handleConfirm();
+		}
 	}
 
 	function handleOverlayClick(e: MouseEvent) {

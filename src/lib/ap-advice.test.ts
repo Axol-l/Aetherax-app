@@ -49,6 +49,11 @@ describe('scale', () => {
 });
 
 describe('coverage shortfall', () => {
+	it('compares the same rounded percentages it displays', () => {
+		expect(kinds(context({ target: 80, coverage: 79.8 }))).not.toContain('add-aps');
+		expect(kinds(context({ interference: 19.9 }))).toContain('interference');
+	});
+
 	it('suggests adding APs when coverage is below target', () => {
 		const findings = evaluateApAdvice(context({ coverage: 50, apsOnFloor: 3 }));
 		const add = findings.find((f) => f.kind === 'add-aps');
@@ -92,6 +97,15 @@ describe('coverage surplus', () => {
 		expect(remove?.severity).toBe('action');
 		// 6 APs produced 98 points against a target of 80: 18/98 of them are surplus.
 		expect(remove?.params.count).toBe(1);
+	});
+
+	it('keeps at least one AP and enough capacity even at a very low target', () => {
+		for (const devices of [0, 75]) {
+			const result = evaluateApAdvice(context({
+				apsOnFloor: 4, coverage: 100, target: 1, devices, clientCapacity: 100
+			})).find((finding) => finding.kind === 'remove-aps');
+			expect(result?.params.count).toBeLessThanOrEqual(devices ? 1 : 3);
+		}
 	});
 
 	it('does not suggest removing the last access point', () => {

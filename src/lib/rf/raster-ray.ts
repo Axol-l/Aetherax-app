@@ -27,7 +27,7 @@ export function rasterRayLossDb(
 
 	// 以半像素为步长，避免宽度为一像素的墙体被跨过。
 	const steps = Math.max(1, Math.ceil(length * 2));
-	let inside = false;
+	let runMaterial = -1;
 	let total = 0;
 
 	for (let i = 0; i <= steps; i++) {
@@ -35,19 +35,18 @@ export function rasterRayLossDb(
 		const px = Math.round(from.x + dx * t - originX);
 		const py = Math.round(from.y + dy * t - originY);
 		if (px < 0 || py < 0 || px >= width || py >= height) {
-			inside = false;
+			runMaterial = -1;
 			continue;
 		}
 		const index = py * width + px;
 		if (!wall[index]) {
-			inside = false;
+			runMaterial = -1;
 			continue;
 		}
 		// 仍在同一墙带内，不算新的穿越。
-		if (inside) continue;
-		inside = true;
-		// 材质图中 0 表示未涂改，此时使用默认材质。
-		const id = (material?.[index] ?? 0) || defaultMaterial;
+		const id = material?.[index] ?? defaultMaterial;
+		if (id === runMaterial) continue;
+		runMaterial = id;
 		total += getFlatAttenuation(id as WallMaterialId, band);
 	}
 	return total;

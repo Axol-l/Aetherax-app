@@ -4,6 +4,7 @@
  * 热力图、优化器和 worker 都从这里取 AP 的几何和射频参数。
  */
 import type { Band, ChannelWidth, RegulatoryDomain } from '@aetherax/channels';
+import { canvasState } from './canvas.svelte.js';
 import { pushState } from './history.svelte.js';
 import { scheduleSave } from './persistence.svelte.js';
 import { rangeFromPower } from '../rf/propagation.js';
@@ -114,6 +115,14 @@ export interface AccessPoint {
 }
 
 let nextApNumber = 1;
+
+export function syncApNumbering(): void {
+	nextApNumber = 1;
+	for (const ap of apState.aps) {
+		const number = Number(/^AP-(\d+)$/.exec(ap.name)?.[1]);
+		if (Number.isSafeInteger(number)) nextApNumber = Math.max(nextApNumber, number + 1);
+	}
+}
 
 function createId(): string {
 	return crypto.randomUUID();
@@ -238,44 +247,14 @@ export function defaultHorizontalBeamwidth(mount: ApMount): number {
 	return mount === 'wall' ? WALL_MOUNT_AZIMUTH.azBeamwidthDeg : 360;
 }
 
-/**
- * 新 AP 的初始天线参数：取频段的默认值，保持水平。
- */
-function initialAntenna(
-	prev: AccessPoint | null,
-	band: string,
-	mount: ApMount
-): {
-	beamwidthDeg: number;
-	horizontalBeamwidthDeg: number;
-	aimDeg: number;
-	facingDeg: number;
-} {
-	if (prev) {
-		return {
-			beamwidthDeg: prev.beamwidthDeg,
-			horizontalBeamwidthDeg: prev.horizontalBeamwidthDeg ?? defaultHorizontalBeamwidth(prev.mount),
-			aimDeg: prev.aimDeg,
-			facingDeg: prev.facingDeg
-		};
-	}
-	const defaults = defaultAntenna(null, band);
-	return {
-		beamwidthDeg: defaults.beamwidthDeg,
-		horizontalBeamwidthDeg: defaultHorizontalBeamwidth(mount),
-		aimDeg: defaults.aimDeg,
-		facingDeg: 0
-	};
-}
-
 export function addAp(
 	x: number,
 	y: number,
 	/**
 	 * 新 AP 的朝向：只有继承来的安装方式是壁挂、而且调用方能从靠着的墙算出来时才用。
-	 * 其他安装方式忽略它；调用方不知道就给 0。
+	 * 其他安装方式忽略它；调用方不知道就给 null，0 表示正东。
 	 */
-	facingDeg = 0,
+	facingDeg: number | null = null,
 	/**
 	 * 放置工具栏里选的安装方式；null 表示沿用上一台 AP 的。
 	 */
@@ -289,13 +268,7 @@ export function addAp(
 		? { mount: mountOverride, mountHeightM: defaultMountHeight(mountOverride, ceiling) }
 		: initialMount(prev);
 	const band = prev?.band ?? apState.band;
-	const antenna = initialAntenna(prev, band, mount.mount);
-	const aimDeg =
-		prev && prev.mount === mount.mount
-			? prev.aimDeg
-			: mount.mount === 'ceiling'
-				? CEILING_DOWNTILT_DEG
-				: antenna.aimDeg;
+	const sameMount = prev?.mount === mount.mount;
 
 	const ap: AccessPoint = {
 		id: createId(),
@@ -320,12 +293,12 @@ export function addAp(
 		floorId: floorState.currentFloorId,
 		mount: mount.mount,
 		mountHeightM: mount.mountHeightM,
-		beamwidthDeg: antenna.beamwidthDeg,
-		horizontalBeamwidthDeg: antenna.horizontalBeamwidthDeg,
-		aimDeg,
-		// 放上去就贴着调用方测到的墙时，用那面墙的方向；否则沿用上一台的。
+		beamwidthDeg: prev?.beamwidthDeg ?? defaultAntenna(null, band).beamwidthDeg,
+		horizontalBeamwidthDeg: (sameMount ? prev.horizontalBeamwidthDeg : undefined)
+			?? defaultHorizontalBeamwidth(mount.mount),
+		aimDeg: sameMount ? prev.aimDeg : mount.mount === 'ceiling' ? CEILING_DOWNTILT_DEG : 0,
 		facingDeg: normaliseBearing(
-			mount.mount === 'wall' && facingDeg !== 0 ? facingDeg : antenna.facingDeg
+			(mount.mount === 'wall' ? facingDeg : null) ?? prev?.facingDeg ?? 0
 		),
 		pinned: false,
 		polarizationAngleDeg: 0,
@@ -347,6 +320,15 @@ export function removeAp(id: string): void {
 		}
 		scheduleSave();
 	}
+}
+
+// The caller snapshots the entire floor edit, including its APs, in one undo step.
+export function clearFloorAps(floorId: string): void {
+	apState.aps = apState.aps.filter((ap) => ap.floorId !== floorId);
+	const remaining = new Set(apState.aps.map((ap) => ap.id));
+	canvasState.selectedApIds = canvasState.selectedApIds.filter((id) => remaining.has(id));
+	if (canvasState.hoveredApId && !remaining.has(canvasState.hoveredApId)) canvasState.hoveredApId = null;
+	if (!remaining.size) resetApNumbering();
 }
 
 export function removeAps(ids: string[]): void {

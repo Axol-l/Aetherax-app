@@ -43,7 +43,7 @@ export function rayMarchWallAtten(
 	const lenX = Math.round(x1) - ix0;
 	const lenY = Math.round(y1) - iy0;
 	const steps = Math.max(Math.abs(lenX), Math.abs(lenY));
-	const n = Math.ceil(steps / stride);
+	const n = Math.ceil(steps / Math.max(1, stride));
 	if (n <= 0) return 0;
 	const dx = lenX / n;
 	const dy = lenY / n;
@@ -52,8 +52,8 @@ export function rayMarchWallAtten(
 	/** 当前正在穿过的墙体材质，墙体之外为 -1。 */
 	let runMaterial = -1;
 	for (let s = 0; s <= n; s++) {
-		const px = (ix0 + s * dx + 0.5) | 0;
-		const py = (iy0 + s * dy + 0.5) | 0;
+		const px = Math.floor(ix0 + s * dx + 0.5);
+		const py = Math.floor(iy0 + s * dy + 0.5);
 		if (px >= 0 && px < w && py >= 0 && py < h) {
 			const idx = py * w + px;
 			if (wallData[idx] === 1) {
@@ -96,7 +96,7 @@ export function countWallCrossings(
 	const lenX = Math.round(x1) - ix0;
 	const lenY = Math.round(y1) - iy0;
 	const steps = Math.max(Math.abs(lenX), Math.abs(lenY));
-	const n = stride > 1 ? Math.ceil(steps / stride) : steps;
+	const n = stride > 1 ? Math.ceil(steps / Math.max(1, stride)) : steps;
 	if (n <= 0) return 0;
 	const dx = lenX / n;
 	const dy = lenY / n;
@@ -104,8 +104,8 @@ export function countWallCrossings(
 	let count = 0;
 	let wasWall = false;
 	for (let s = 0; s <= n; s++) {
-		const px = (ix0 + s * dx + 0.5) | 0;
-		const py = (iy0 + s * dy + 0.5) | 0;
+		const px = Math.floor(ix0 + s * dx + 0.5);
+		const py = Math.floor(iy0 + s * dy + 0.5);
 		if (px >= 0 && px < w && py >= 0 && py < h) {
 			const isWall = wallData[py * w + px] === 1;
 			if (isWall && !wasWall) count++;
@@ -158,12 +158,13 @@ export function buildAttenField(
 	defaultDb: number,
 	gridStep = ATTEN_GRID_STEP,
 	maskOriginX = 0,
-	maskOriginY = 0
+	maskOriginY = 0,
+	defaultMaterialId?: number
 ): AttenField {
 	const fast = gridStep > ATTEN_GRID_STEP;
 	const angles = fast ? POLAR_ANGLES_FAST : POLAR_ANGLES_FULL;
 	const distStep = fast ? 6 : 3; // 每个距离桶对应的世界坐标单位
-	const distBuckets = Math.ceil(maxDist / distStep);
+	const distBuckets = Math.ceil(maxDist / distStep) + 1;
 	const data = new Float32Array(angles * distBuckets);
 	const edgeAtten = new Float32Array(angles);
 
@@ -178,34 +179,30 @@ export function buildAttenField(
 		const sinT = Math.sin(theta);
 
 		let cumDb = 0;
-		let wasWall = false;
+		let runMaterial: number | undefined = -1;
 		const base = a * distBuckets;
 
 		// 逐像素步进，避免漏掉薄墙；累计 dB 按桶分辨率存放，便于紧凑查询。
 		let nextBucket = 0;
 		const totalPixels = Math.ceil(maxDist);
-		for (let p = 0; p < totalPixels; p++) {
-			const px = (apLX + cosT * p + 0.5) | 0;
-			const py = (apLY + sinT * p + 0.5) | 0;
+		for (let p = 0; p <= totalPixels; p++) {
+			const px = Math.floor(apLX + cosT * p + 0.5);
+			const py = Math.floor(apLY + sinT * p + 0.5);
 
-			if (px >= 0 && px < wallW && py >= 0 && py < wallH) {
-				const idx = py * wallW + px;
-				const isWall = wallData[idx] === 1;
-				if (isWall && !wasWall) {
-					if (materialMap) {
-						const matId = materialMap[idx] ?? 0;
-						cumDb += materialDb[matId] ?? defaultDb;
-					} else {
-						cumDb += defaultDb;
-					}
+			const idx = py * wallW + px;
+			if (px >= 0 && px < wallW && py >= 0 && py < wallH && wallData[idx] === 1) {
+				// Keep an explicit material 0 (drywall). Without an ID use the supplied loss.
+				const material = materialMap?.[idx] ?? defaultMaterialId;
+				if (material !== runMaterial) {
+					cumDb += material === undefined ? defaultDb : (materialDb[material] ?? defaultDb);
 				}
-				wasWall = isWall;
+				runMaterial = material;
 			} else {
-				wasWall = false;
+				runMaterial = -1;
 			}
 
 			// 跨过桶边界时写入该桶的累计值
-			while (nextBucket < distBuckets && p >= (nextBucket + 0.5) * distStep) {
+			while (nextBucket < distBuckets && p >= nextBucket * distStep) {
 				data[base + nextBucket] = cumDb;
 				nextBucket++;
 			}
@@ -260,13 +257,13 @@ export function lookupAtten(field: AttenField, wx: number, wy: number): number {
 	let theta = Math.atan2(dy, dx);
 	if (theta < 0) theta += 2 * Math.PI;
 	const anglePos = (theta / (2 * Math.PI)) * field.angles;
-	const a0 = Math.min(field.angles - 1, anglePos | 0);
+	const a0 = Math.min(field.angles - 1, Math.floor(anglePos));
 	const a1 = (a0 + 1) % field.angles;
 	const at = anglePos - a0;
 
 	// 距离：桶序号加桶内小数部分。
 	const distPos = dist / field.distStep;
-	const d0 = distPos | 0;
+	const d0 = Math.floor(distPos);
 	if (d0 + 1 >= field.distBuckets) {
 		return field.edgeAtten[a0]! * (1 - at) + field.edgeAtten[a1]! * at;
 	}
@@ -324,7 +321,8 @@ export function getAttenField(
 	 *
 	 * 步进长度与该倍数线性相关；heatmap 只读到 1.5 个半径，需要更远的调用方保留默认值。
 	 */
-	maxDistFactor = 3
+	maxDistFactor = 3,
+	defaultMaterialId?: number
 ): AttenField {
 	if (cachedGeneration !== wallGeneration) {
 		attenCache.clear();
@@ -332,9 +330,9 @@ export function getAttenField(
 	}
 
 	const q = fast ? 12 : 4;
-	const qx = (apX / q) | 0;
-	const qy = (apY / q) | 0;
-	const key = `${fast ? 'f' : 'a'}:${qx}:${qy}:${(radius / 4) | 0}:${maxDistFactor}:${cacheTag}`;
+	const qx = Math.floor(apX / q);
+	const qy = Math.floor(apY / q);
+	const key = `${fast ? 'f' : 'a'}:${qx}:${qy}:${Math.floor(radius / 4)}:${maxDistFactor}:${defaultMaterialId}:${defaultDb}:${cacheTag}`;
 
 	const hit = attenCache.get(key);
 	if (hit) {
@@ -357,7 +355,8 @@ export function getAttenField(
 		defaultDb,
 		gridStep,
 		maskOriginX,
-		maskOriginY
+		maskOriginY,
+		defaultMaterialId
 	);
 	attenCache.set(key, field);
 	while (attenCache.size > ATTEN_CACHE_MAX) {

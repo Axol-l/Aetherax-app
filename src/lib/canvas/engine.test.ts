@@ -77,6 +77,21 @@ describe('CanvasEngine frame chain', () => {
 		delete (globalThis as unknown as { document?: unknown }).document;
 	});
 
+	it('rounds fractional DPR once and leaves the backing store intact on redraw', () => {
+		window.devicePixelRatio = 1.25;
+		const canvas = fakeCanvas();
+		const engine = new CanvasEngine(canvas);
+		engine.resize(103, 77);
+		engine.start();
+		frames.flush();
+		expect([canvas.width, canvas.height]).toEqual([129, 96]);
+		Object.freeze(canvas);
+		engine.markDirty();
+		frames.flush();
+		expect(errorSpy).not.toHaveBeenCalled();
+		engine.stop();
+	});
+
 	it('keeps drawing after a layer throws once', () => {
 		let calls = 0;
 		const engine = new CanvasEngine(fakeCanvas());

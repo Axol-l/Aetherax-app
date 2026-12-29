@@ -1,6 +1,9 @@
 import { describe, expect, it, beforeEach } from 'vitest';
 import { addAp, apState } from './ap-state.svelte.js';
-import { floorState } from './floor-state.svelte.js';
+import { updateCoverage } from './optimizer-coverage.svelte.js';
+import { appState, setTool } from './app.svelte.js';
+import { floorplanState } from './floorplan-state.svelte.js';
+import { floorState, getFloorSlabAttenuation, onFloorRemoved, removeFloor, switchFloor } from './floor-state.svelte.js';
 import { projectMeta } from './project-meta.svelte.js';
 import { DEFAULT_SETTINGS } from './project-settings.js';
 import {
@@ -65,6 +68,67 @@ describe('coverage basis', () => {
 		reseed();
 	});
 
+	it('restores interference readings from the cache and clears them on an unmasked floor', async () => {
+		const floor = floorState.floors[0]!;
+		floorState.floors.push({ ...floor, id: 'floor-b', level: 1 });
+		floor.wallMask = walls('a');
+		addAp(10, 10);
+		const metrics = { interference: 22, contention: 38, interferenceMeasured: true, interferenceKnown: true };
+		floorCoverage.set(floor.id, {
+			coverage: 71, samples: 12, devices: 6, ...metrics, basis: coverageBasis(floor.id)
+		});
+		await updateCoverage();
+		expect(optimizerState).toMatchObject(metrics);
+		switchFloor('floor-b');
+		await updateCoverage();
+		expect(optimizerState).toMatchObject({
+			coverage: 0, interference: 0, contention: 0, interferenceKnown: false, interferenceMeasured: false
+		});
+	});
+
+	it('cleans up floor-specific data without replacing other removal subscribers', () => {
+		const floor = floorState.floors[0]!;
+		floorState.floors.push({ ...floor, id: 'floor-b', level: 1 });
+		const calls: string[] = [];
+		const unsubscribe = onFloorRemoved((id) => calls.push(id));
+		const cancel = onFloorRemoved(() => calls.push('cancelled'));
+		cancel();
+		floorplanState.sourceIsVector = true;
+		floorCoverage.set(floor.id, { coverage: 50, samples: 12 });
+		optimizerState.worstFloor = { id: floor.id, name: floor.name, coverage: 50 };
+		setTool('wall');
+		appState.wallVectorDraft = { x: 1, y: 2 };
+		setTool('none');
+		expect(appState.wallVectorDraft).toBeNull();
+		appState.noteSelectedId = 'note';
+		appState.planningDraftClosed = true;
+		switchFloor('floor-b');
+		expect(floorplanState.sourceIsVector).toBe(false);
+		expect(appState.noteSelectedId).toBeNull();
+		expect(appState.planningDraftClosed).toBe(false);
+		switchFloor(floor.id);
+		expect(floorplanState.sourceIsVector).toBe(true);
+		removeFloor(floor.id);
+		unsubscribe();
+		expect(calls).toEqual([floor.id]);
+		expect(optimizerState.worstFloor).toBeNull();
+		expect(floorCoverage.has(floor.id)).toBe(false);
+		floorState.floors.push(floor);
+		switchFloor(floor.id);
+		expect(floorplanState.sourceIsVector).toBe(false);
+	});
+
+	it('charges concrete fully above wood in either direction', () => {
+		const floor = floorState.floors[0]!;
+		floorState.floors.push(
+			{ ...floor, id: 'wood', level: 1, floorMaterial: 0 },
+			{ ...floor, id: 'concrete', level: 2, floorMaterial: 1 }
+		);
+		expect(getFloorSlabAttenuation('wood', 'concrete', '5ghz')).toBe(20);
+		expect(getFloorSlabAttenuation(floor.id, 'concrete', '5ghz')).toBe(25);
+		expect(getFloorSlabAttenuation('concrete', floor.id, '5ghz')).toBe(25);
+	});
+
 	it('changes when the antenna or its aim changes', () => {
 		addAp(10, 10);
 		const before = coverageBasis('floor-a');
@@ -79,6 +143,21 @@ describe('coverage basis', () => {
 
 		apState.aps = [{ ...apState.aps[0]!, mountHeightM: 1.1 }];
 		expect(coverageBasis('floor-a')).not.toBe(narrower);
+	});
+
+	it('tracks geometry and APs contributing from another floor', () => {
+		const a = floorState.floors[0]!;
+		floorState.floors.push({ ...a, id: 'floor-b', level: 1 });
+		const before = coverageBasis(a.id);
+		a.columns = [{ id: 'c', shape: 'rect', ax: 0, ay: 0, bx: 2, by: 2, material: 1 }];
+		const changed = coverageBasis(a.id);
+		expect(changed).not.toBe(before);
+		floorState.currentFloorId = 'floor-b';
+		addAp(1, 1);
+		const withAp = coverageBasis(a.id);
+		expect(withAp).not.toBe(changed);
+		floorState.floors[1]!.floorThickness += 0.1;
+		expect(coverageBasis(a.id)).not.toBe(withAp);
 	});
 
 	it('changes when an access point moves', () => {

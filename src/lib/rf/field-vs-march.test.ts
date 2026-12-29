@@ -20,6 +20,22 @@ function wallBand(x0: number, thickness: number): Uint8Array {
 }
 
 describe('the field against the march', () => {
+	it('aligns distance buckets and charges adjacent materials including drywall', () => {
+		const mask = wallBand(10, 6);
+		const map = wallBand(13, 3);
+		const field = buildAttenField(0, 10, 18, mask, W, H, map, [3, 9], 9, 3, 0, 0, 1);
+		for (const x of [9, 12, 15, 18]) {
+			const loss = rayMarchWallAtten(mask, W, H, map, [3, 9], 9, 0, 10, x, 10, 0, 1);
+			expect(lookupAtten(field, x, 10)).toBe(loss);
+		}
+		expect(lookupAtten(field, 15, 10)).toBe(12);
+	});
+
+	it('does not alias negative coordinates to the first column', () => {
+		const mask = wallBand(0, 1);
+		expect(rayMarchWallAtten(mask, W, H, null, [9], 9, -1, 0, -1, 9, 1)).toBe(0);
+	});
+
 	it('agrees on a perpendicular crossing, thick or thin', () => {
 		for (const thickness of [1, 7]) {
 			const mask = wallBand(100, thickness);

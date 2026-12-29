@@ -77,12 +77,17 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
+		if (options.length === 0) return;
 		if (e.key === 'Escape') {
+			if (!open) return;
+			e.preventDefault();
+			e.stopPropagation();
 			open = false;
 			highlightedIndex = -1;
 			triggerEl?.focus();
 		} else if (e.key === 'ArrowDown') {
 			e.preventDefault();
+			e.stopPropagation();
 			if (!open) {
 				open = true;
 				const idx = options.findIndex((o) => o.value === value);
@@ -92,12 +97,14 @@
 			}
 		} else if (e.key === 'ArrowUp') {
 			e.preventDefault();
+			e.stopPropagation();
 			if (open) {
 				highlightedIndex = (highlightedIndex - 1 + options.length) % options.length;
 			}
 		} else if (e.key === 'Enter') {
-			e.preventDefault();
 			if (open && highlightedIndex >= 0 && highlightedIndex < options.length) {
+				e.preventDefault();
+				e.stopPropagation();
 				select(options[highlightedIndex]!.value);
 			}
 		}
@@ -112,7 +119,7 @@
 		class="trigger no-press-scale"
 		type="button"
 		onclick={toggle}
-		onkeydown={handleKeydown}
+		onkeydown={!open ? handleKeydown : undefined}
 		aria-label={ariaLabel}
 		aria-expanded={open}
 		aria-haspopup="listbox"

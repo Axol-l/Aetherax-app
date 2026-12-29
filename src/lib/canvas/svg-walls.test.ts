@@ -83,6 +83,10 @@ describe('elementSegments', () => {
 		]);
 	});
 
+	it('keeps scientific notation intact in path coordinates', () => {
+		expect(pathSegments('M1e-5 2.5E+3L-3E2 4e-1')).toEqual([[0.00001, 2500, -300, 0.4]]);
+	});
+
 	it('refuses a curved path rather than approximating it', () => {
 		expect(elementSegments(el('path', { d: 'M0 0 C10 10 20 10 30 0' }))).toEqual([]);
 	});

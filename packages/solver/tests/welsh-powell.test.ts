@@ -50,6 +50,18 @@ describe('welsh-powell solver', () => {
 		}
 	});
 
+	it('only keeps fixed assignments in the graph when the palette is empty', () => {
+		const g = createGraph();
+		addNode(g, 'a');
+		addNode(g, 'b');
+		const result = welshPowell(g, {
+			algorithm: 'welsh-powell', availableColors: [],
+			fixedAssignments: new Map([['a', 7], ['foreign', 1]])
+		});
+		expect([...result.assignment]).toEqual([['a', 7]]);
+		expect(result.colorCount).toBe(1);
+	});
+
 	it('respects fixed assignments', () => {
 		const g = createGraph();
 		addNode(g, 'a');

@@ -15,11 +15,14 @@ function baseInput(overrides: Partial<DirectFieldInput> = {}): DirectFieldInput 
 }
 
 describe('WebGPU direct-field CPU reference', () => {
-	it('fills every pixel with the strongest AP', () => {
+	it('fills every pixel with the strongest AP using meters-based FSPL', () => {
 		const result = directFieldCpu(baseInput());
 		expect(result.apIndex).toHaveLength(64);
 		expect([...result.apIndex].every((index) => index === 0)).toBe(true);
 		expect([...result.dbm].every((level) => Number.isFinite(level))).toBe(true);
+		// At 1.5 m from a 20 dBm 5180 MHz AP, FSPL is ~50.3 dB so RSSI is ~-30 dBm (not -90 dBm).
+		expect(result.dbm[0]!).toBeGreaterThan(-40);
+		expect(result.dbm[0]!).toBeLessThan(-20);
 	});
 
 	it('counts a wall crossing as additional loss', () => {

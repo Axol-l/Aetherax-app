@@ -30,10 +30,10 @@ const UNII_2_EXT: ChannelDef[] = [
 	{ number: 120, frequency: 5600, dfs: true, maxWidth: 160 },
 	{ number: 124, frequency: 5620, dfs: true, maxWidth: 160 },
 	{ number: 128, frequency: 5640, dfs: true, maxWidth: 160 },
-	{ number: 132, frequency: 5660, dfs: true, maxWidth: 160 },
-	{ number: 136, frequency: 5680, dfs: true, maxWidth: 160 },
-	{ number: 140, frequency: 5700, dfs: true, maxWidth: 160 },
-	{ number: 144, frequency: 5720, dfs: true, maxWidth: 160 }
+	{ number: 132, frequency: 5660, dfs: true, maxWidth: 80 },
+	{ number: 136, frequency: 5680, dfs: true, maxWidth: 80 },
+	{ number: 140, frequency: 5700, dfs: true, maxWidth: 80 },
+	{ number: 144, frequency: 5720, dfs: true, maxWidth: 80 }
 ];
 
 const UNII_3: ChannelDef[] = [

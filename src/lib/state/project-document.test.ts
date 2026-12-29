@@ -7,10 +7,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { AccessPoint } from './ap-state.svelte.js';
-import { apState } from './ap-state.svelte.js';
+import { addAp, apState } from './ap-state.svelte.js';
 import { floorState } from './floor-state.svelte.js';
 import { floorplanState } from './floorplan-state.svelte.js';
-import { canRedo, canUndo, pushState } from './history.svelte.js';
+import { canvasState } from './canvas.svelte.js';
+import { appState } from './app.svelte.js';
+import { customWallMaterials } from './custom-materials.js';
+import { canRedo, canUndo, pushState, redo, undo } from './history.svelte.js';
 import { projectMeta } from './project-meta.svelte.js';
 import { wallState } from './wall-state.svelte.js';
 import {
@@ -327,6 +330,56 @@ describe('project document', () => {
 		expect('coverageFloorEveryFloor' in doc!).toBe(false);
 		// 留下的门限照旧生效：热力图的下限现在由它推出来。
 		expect(doc!.coverageThresholdDbm).toBe(-68);
+	});
+
+	it.each(['floors', 'aps', 'customMaterials'])('rejects a malformed %s collection', (key) => {
+		for (const value of [null, {}, 'wrong', [null]]) {
+			expect(migrate({ ...fixture(), [key]: value })).toBeNull();
+		}
+	});
+
+	it.each([0, -1, Infinity, NaN])('drops invalid calibration %s and repairs orphan APs', (scale) => {
+		const doc = migrate({
+			...fixture(),
+			floors: [{ id: 'only', calibration: { worldUnitsPerMeter: scale } }]
+		})!;
+		expect(doc.floors[0]!.calibration).toBeNull();
+		expect(doc.aps.map((ap) => ap.floorId)).toEqual(['only', 'only']);
+	});
+
+	it('clears old measurements and resumes AP numbering from the loaded names', () => {
+		const coverage = new Map([['ghost', { coverage: 95, samples: 4 }]]);
+		const doc = migrate(fixture())!;
+		doc.aps[0]!.name = 'AP-42';
+		applyDocument(doc, { floorCoverage: coverage });
+		expect(coverage.size).toBe(0);
+		expect(addAp(0, 0).name).toBe('AP-43');
+		applyDocument({ ...doc, aps: [] });
+		expect(addAp(0, 0).name).toBe('AP-1');
+	});
+
+	it('restores materials and prunes missing selections on undo and redo', () => {
+		applyDocument(migrate(fixture())!);
+		pushState();
+		projectMeta.customMaterials = [];
+		apState.aps = [];
+		canvasState.selectedApIds = ['ap-1', 'gone'];
+		canvasState.hoveredApId = 'gone';
+		appState.wallColumnSelected = 'gone';
+		undo();
+		expect(projectMeta.customMaterials).toHaveLength(1);
+		expect(canvasState.selectedApIds).toEqual(['ap-1']);
+		expect(canvasState.hoveredApId).toBeNull();
+		expect(appState.wallColumnSelected).toBeNull();
+		redo();
+		expect(projectMeta.customMaterials).toEqual([]);
+		expect(canvasState.selectedApIds).toEqual([]);
+	});
+
+	it('preserves the specified loss for a thin custom layer', () => {
+		const material = migrate(fixture())!.customMaterials[0]!;
+		const thin = customWallMaterials([{ ...material, thicknessM: 0.002 }])[0]!;
+		expect(thin.dbPerMeter['5ghz'] * thin.typicalThickness).toBeCloseTo(material.dbPerCrossing);
 	});
 
 	it('refuses a document it cannot read', () => {

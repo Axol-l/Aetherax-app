@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	CAPACITY_UTILIZATION,
 	DEFAULT_ACTIVITY_FACTOR,
+	DEFAULT_CAPACITY_ASSUMPTIONS,
 	ROOM_DEMAND_MBPS,
 	apCapacityMbps,
 	effectivePhyMbps,
@@ -22,6 +23,13 @@ describe('coarse capacity plan', () => {
 		expect(roomDemandMbps(2)).toBe(ROOM_DEMAND_MBPS.low);
 		expect(roomDemandMbps(10)).toBe(ROOM_DEMAND_MBPS.standard);
 		expect(roomDemandMbps(20)).toBe(ROOM_DEMAND_MBPS.high);
+	});
+
+	it('ignores negative stream shares when weighting airtime', () => {
+		const mixed = { ...DEFAULT_CAPACITY_ASSUMPTIONS, oneStreamShare: -0.2 };
+		expect(effectivePhyMbps(40, 20, mixed)).toBe(
+			effectivePhyMbps(40, 20, { ...mixed, oneStreamShare: 0 })
+		);
 	});
 
 	it('makes the 1-stream share lower the effective PHY', () => {

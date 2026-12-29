@@ -34,7 +34,7 @@ describe('attachableWallMask', () => {
 		// 完全没有材质掩码：每面墙都按楼层默认材质算，这正是还没刷材质的图纸的样子。
 		expect([...attachableWallMask(wallData, null, DRYWALL)]).toEqual([...wallData]);
 		// ……而默认材质*就是*虚拟隔断时，一面墙都贴不了。
-		expect([...attachableWallMask(wallData, null, VIRTUAL_PARTITION)]).toEqual([...wallData]);
+		expect([...attachableWallMask(wallData, null, VIRTUAL_PARTITION)]).toEqual([0, 0, 0, 0, 0]);
 	});
 
 	it('treats an uncovered wall pixel as the default material', () => {

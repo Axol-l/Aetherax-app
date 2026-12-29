@@ -4,7 +4,7 @@
  * 只计算直射径：自由空间损耗 + 墙体穿越损耗 + 楼板附加损耗。
  * 反射、绕射、散射仍由 CPU 处理；这里不改动现有热力图，只做数值/性能对照。
  */
-/* eslint-disable @typescript-eslint/no-explicit-any */
+import { dispatchProbe } from './direct-dispatch.js';
 
 export interface DirectFieldAp {
 	x: number;
@@ -46,15 +46,6 @@ export interface DirectFieldResult {
 }
 
 const WALL_THRESHOLD = 128;
-const BUFFER_USAGE = {
-	MAP_READ: 1,
-	COPY_SRC: 4,
-	COPY_DST: 8,
-	UNIFORM: 64,
-	STORAGE: 128
-};
-const MAP_MODE_READ = 1;
-
 function wallAt(mask: DirectFieldMask, x: number, y: number): boolean {
 	const px = Math.floor(x - mask.originX);
 	const py = Math.floor(y - mask.originY);
@@ -97,7 +88,7 @@ export function directFieldCpu(input: DirectFieldInput): DirectFieldResult {
 				const dy = wy - ap.y;
 				const horizontalM = Math.hypot(dx, dy) / input.worldUnitsPerMeter;
 				const distanceM = Math.max(0.1, Math.hypot(horizontalM, ap.verticalGapM));
-				const fspl = 32.44 + 20 * Math.log10(ap.frequencyMhz) + 20 * Math.log10(distanceM);
+				const fspl = -27.55 + 20 * Math.log10(ap.frequencyMhz) + 20 * Math.log10(distanceM);
 				const wallLoss = input.wallMask
 					? wallCrossings(input.wallMask, ap.x, ap.y, wx, wy) * input.wallMask.wallLossDb
 					: 0;
@@ -192,7 +183,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 		let horizontalM = sqrt(dx * dx + dy * dy) / u.worldUnitsPerMeter;
 		let vertical = ap.verticalGapM;
 		let distanceM = max(0.1, sqrt(horizontalM * horizontalM + vertical * vertical));
-		let fspl = 32.44 + 20.0 * log2(ap.frequencyMhz) / log2(10.0) + 20.0 * log2(distanceM) / log2(10.0);
+		let fspl = -27.55 + 20.0 * log2(ap.frequencyMhz) / log2(10.0) + 20.0 * log2(distanceM) / log2(10.0);
 		let wallLoss = wallCrossings(ap.x, ap.y, wx, wy) * ap.wallLossDb;
 		let level = ap.power - fspl - wallLoss - ap.slabLossDb;
 		if (level > best) {
@@ -207,117 +198,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 /** 运行 GPU 版本。没有 WebGPU 时返回 null，调用方应回退 CPU。 */
 export async function directFieldGpu(input: DirectFieldInput): Promise<DirectFieldResult | null> {
-	const gpu = (navigator as any).gpu;
-	if (!gpu) return null;
-	const adapter = await gpu.requestAdapter();
-	if (!adapter) return null;
-	const device: any = await adapter.requestDevice();
-	if (!device) return null;
-
+	const result = await dispatchProbe(input, SHADER, false);
+	if (!result) return null;
 	const pixelCount = input.width * input.height;
-	const apData = new Float32Array(input.aps.length * 8);
-	input.aps.forEach((ap, i) => {
-		const offset = i * 8;
-		apData[offset] = ap.x;
-		apData[offset + 1] = ap.y;
-		apData[offset + 2] = ap.powerDbm;
-		apData[offset + 3] = ap.frequencyMhz;
-		apData[offset + 4] = ap.verticalGapM;
-		apData[offset + 5] = ap.slabLossDb;
-		apData[offset + 6] = input.wallMask?.wallLossDb ?? 0;
-	});
-
-	const uniformBuffer = device.createBuffer({
-		size: 64,
-		usage: BUFFER_USAGE.UNIFORM | BUFFER_USAGE.COPY_DST
-	});
-	const uniformData = new ArrayBuffer(64);
-	const view = new DataView(uniformData);
-	view.setUint32(0, input.width, true);
-	view.setUint32(4, input.height, true);
-	view.setUint32(8, input.aps.length, true);
-	view.setUint32(12, input.wallMask?.width ?? 0, true);
-	view.setUint32(16, input.wallMask?.height ?? 0, true);
-	view.setFloat32(20, input.wallMask?.originX ?? 0, true);
-	view.setFloat32(24, input.wallMask?.originY ?? 0, true);
-	view.setFloat32(28, input.texel, true);
-	view.setFloat32(32, input.worldUnitsPerMeter, true);
-	view.setFloat32(36, input.wallMask?.wallLossDb ?? 0, true);
-	view.setFloat32(40, input.originX, true);
-	view.setFloat32(44, input.originY, true);
-	device.queue.writeBuffer(uniformBuffer, 0, uniformData);
-
-	const apBuffer = device.createBuffer({
-		size: Math.max(32, apData.byteLength),
-		usage: BUFFER_USAGE.STORAGE | BUFFER_USAGE.COPY_DST
-	});
-	device.queue.writeBuffer(apBuffer, 0, apData);
-
-	let packedMask = new Uint32Array(1);
-	const maskData = input.wallMask?.data;
-	if (maskData && maskData.length > 0) {
-		packedMask = new Uint32Array(Math.ceil(maskData.length / 4));
-		for (let i = 0; i < maskData.length; i++) {
-			const word = i >> 2;
-			packedMask[word] = (packedMask[word] ?? 0) | ((maskData[i] ?? 0) << ((i & 3) * 8));
-		}
-	}
-	const maskBuffer = device.createBuffer({
-		size: Math.max(4, packedMask.byteLength),
-		usage: BUFFER_USAGE.STORAGE | BUFFER_USAGE.COPY_DST
-	});
-	device.queue.writeBuffer(maskBuffer, 0, packedMask);
-
-	const outputBuffer = device.createBuffer({
-		size: pixelCount * 2 * 4,
-		usage: BUFFER_USAGE.STORAGE | BUFFER_USAGE.COPY_SRC
-	});
-	const readBuffer = device.createBuffer({
-		size: pixelCount * 2 * 4,
-		usage: BUFFER_USAGE.MAP_READ | BUFFER_USAGE.COPY_DST
-	});
-
-	const module = device.createShaderModule({ code: SHADER });
-	const pipeline = device.createComputePipeline({
-		layout: 'auto',
-		compute: { module, entryPoint: 'main' }
-	});
-	const bindGroup = device.createBindGroup({
-		layout: pipeline.getBindGroupLayout(0),
-		entries: [
-			{ binding: 0, resource: { buffer: uniformBuffer } },
-			{ binding: 1, resource: { buffer: apBuffer } },
-			{ binding: 2, resource: { buffer: maskBuffer } },
-			{ binding: 3, resource: { buffer: outputBuffer } }
-		]
-	});
-
-	const started = performance.now();
-	const encoder = device.createCommandEncoder();
-	const pass = encoder.beginComputePass();
-	pass.setPipeline(pipeline);
-	pass.setBindGroup(0, bindGroup);
-	pass.dispatchWorkgroups(Math.ceil(input.width / 8), Math.ceil(input.height / 8));
-	pass.end();
-	encoder.copyBufferToBuffer(outputBuffer, 0, readBuffer, 0, pixelCount * 2 * 4);
-	device.queue.submit([encoder.finish()]);
-	await readBuffer.mapAsync(MAP_MODE_READ);
-	const data = new Float32Array(readBuffer.getMappedRange().slice(0));
-	readBuffer.unmap();
-
 	const dbm = new Float32Array(pixelCount);
 	const apIndex = new Int32Array(pixelCount);
 	for (let i = 0; i < pixelCount; i++) {
-		dbm[i] = data[i * 2]!;
-		apIndex[i] = Math.round(data[i * 2 + 1]!);
+		dbm[i] = result.data[i * 2]!;
+		apIndex[i] = Math.round(result.data[i * 2 + 1]!);
 	}
-	const elapsed = performance.now() - started;
-	readBuffer.destroy();
-	outputBuffer.destroy();
-	maskBuffer.destroy();
-	apBuffer.destroy();
-	uniformBuffer.destroy();
-	return { dbm, apIndex, ms: elapsed };
+	return { dbm, apIndex, ms: result.ms };
 }
 
 export interface GpuDirectProbe {

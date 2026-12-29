@@ -90,6 +90,15 @@ describe('traceWallsFromMask', () => {
 		expect(walls[0]!.material).toBe(4);
 	});
 
+	it('preserves painted drywall and splits a continuous strip at a material change', () => {
+		const mask = new Uint8Array(100 * 40);
+		const material = new Uint8Array(mask.length);
+		paint(mask, 100, 10, 10, 80, 15);
+		paint(material, 100, 45, 10, 80, 15, 4);
+		const walls = traceWallsFromMask(mask, material, 100, 40, 3);
+		expect(walls.map((wall) => wall.material)).toEqual([0, 4]);
+	});
+
 	it('falls back to the default material where none was painted', () => {
 		const width = 100;
 		const height = 40;

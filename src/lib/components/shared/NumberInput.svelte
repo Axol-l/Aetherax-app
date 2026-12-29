@@ -31,26 +31,20 @@
 	}
 
 	function set(next: number): void {
-		const rounded = roundToStep(clamp(next));
+		if (!Number.isFinite(next)) return;
+		const rounded = clamp(roundToStep(next));
 		if (rounded === value) return;
 		value = rounded;
 		onchange?.(rounded);
 	}
 
-	function decrement() {
-		set(value - step);
-	}
+	let draft = $state<string | null>(null);
 
-	function increment() {
-		set(value + step);
-	}
-
-	function handleInput(e: Event) {
-		const target = e.target as HTMLInputElement;
-		const parsed = Number(target.value);
-		if (!Number.isNaN(parsed)) {
-			set(parsed);
-		}
+	function commit(delta = 0): void {
+		if (draft === null && delta === 0) return;
+		const parsed = draft?.trim() ? Number(draft) : value;
+		draft = null;
+		set((Number.isFinite(parsed) ? parsed : value) + delta);
 	}
 </script>
 
@@ -62,7 +56,8 @@
 		<button
 			class="step-btn"
 			{disabled}
-			onclick={decrement}
+			onmousedown={(e) => e.preventDefault()}
+			onclick={() => commit(-step)}
 			aria-label={t('Decrease')}
 		>
 			<svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -71,16 +66,24 @@
 		</button>
 		<input
 			type="text"
-			inputmode="numeric"
-			value={value}
+			inputmode={step < 1 ? 'decimal' : 'numeric'}
+			value={draft ?? value}
 			{disabled}
-			oninput={handleInput}
-			onblur={handleInput}
+			oninput={(e) => (draft = e.currentTarget.value)}
+			onblur={() => commit()}
+			onkeydown={(e) => {
+				if (e.key === 'Enter') {
+					e.preventDefault();
+					commit();
+				}
+				if (e.key === 'Escape') draft = null;
+			}}
 		/>
 		<button
 			class="step-btn"
 			{disabled}
-			onclick={increment}
+			onmousedown={(e) => e.preventDefault()}
+			onclick={() => commit(step)}
 			aria-label={t('Increase')}
 		>
 			<svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">

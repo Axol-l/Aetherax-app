@@ -43,10 +43,19 @@ export class RoomLabelsLayer implements Layer {
 
 	invalidateCache(): void {
 		this.cachedTypeRef = null;
+		if (!this.roomTypeData || !this.roomLabels || this.maskWidth <= 0 || this.maskHeight <= 0) {
+			if (this.cachedTint) this.cachedTint.width = this.cachedTint.height = 0;
+			this.cachedTint = null;
+			this.cachedLabelRef = null;
+			this.cachedLabels = [];
+		}
 	}
 
 	render(rc: RenderContext): void {
-		if (!this.roomTypeData || !this.roomLabels || this.maskWidth === 0) return;
+		if (!this.roomTypeData || !this.roomLabels || this.maskWidth <= 0 || this.maskHeight <= 0) {
+			this.invalidateCache();
+			return;
+		}
 
 		const needsRegen =
 			this.roomTypeData !== this.cachedTypeRef ||

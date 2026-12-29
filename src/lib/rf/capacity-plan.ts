@@ -5,6 +5,7 @@
  * 不参与计算；房间需求只给出低/标准/高三档。
  */
 import { DEFAULT_MAC_EFFICIENCY, phyRateMbps, sinrToMcs } from './mcs.js';
+import { isVoidRoomType } from '../domain/room-types.js';
 
 export interface TerminalProfile {
 	id: '1ss' | '2ss' | '4ss';
@@ -76,12 +77,11 @@ export const ROOM_DEMAND_MBPS = {
 } as const;
 
 const HIGH_ROOMS = new Set([8, 11, 20, 21, 23, 43]);
-const LOW_ROOMS = new Set([2, 3, 4, 5, 6, 7, 35, 36, 37, 38, 39, 45, 46, 48]);
+const LOW_ROOMS = new Set([2, 3, 4, 5, 6, 7, 35, 36, 37, 38, 39, 45, 46]);
 
 export function roomDemandMbps(roomTypeId: number): number {
-	// 未标注（0）的区域不应当被当成标准办公室，否则整层未分类面积会凭空变成
-	// 大量业务需求。容量只统计有房间类型标签的面积。
-	if (roomTypeId === 0) return 0;
+	// 未标注（0）与空洞/中庭（Void / Atrium）区域不计入业务需求。
+	if (roomTypeId === 0 || isVoidRoomType(roomTypeId)) return 0;
 	if (HIGH_ROOMS.has(roomTypeId)) return ROOM_DEMAND_MBPS.high;
 	if (LOW_ROOMS.has(roomTypeId)) return ROOM_DEMAND_MBPS.low;
 	return ROOM_DEMAND_MBPS.standard;
@@ -98,12 +98,10 @@ export function effectivePhyMbps(
 ): number {
 	const active = TERMINAL_PROFILES.filter((profile) => profile.enabled).map((profile) => ({
 		...profile,
-		share:
-			profile.id === '1ss'
-				? assumptions.oneStreamShare
-				: profile.id === '2ss'
-					? assumptions.twoStreamShare
-					: 0
+		share: Math.max(0,
+			profile.id === '1ss' ? assumptions.oneStreamShare :
+			profile.id === '2ss' ? assumptions.twoStreamShare : assumptions.fourStreamShare
+		)
 	}));
 	const shareTotal = active.reduce((sum, profile) => sum + profile.share, 0);
 	if (shareTotal <= 0) return 0;

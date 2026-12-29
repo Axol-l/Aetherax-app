@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { coverageBasis } from '$state/optimizer-state.svelte.js';
+	import { customWallMaterials } from '$state/custom-materials.js';
 	import { onMount, untrack } from 'svelte';
 	import { CanvasEngine } from '$canvas/engine.js';
 	import { FloorplanLayer } from '$canvas/renderers/floorplan.js';
@@ -100,10 +102,15 @@ import { wallState } from '$state/wall-state.svelte.js';
 	import { hitTest } from '$canvas/hit-test.js';
 	import { fitCanvasToContent } from '$canvas/fit.js';
 	import { restoreFromStorage, saveNow } from '$state/persistence.svelte.js';
-	import { importFloorplanFile } from '$canvas/import-floorplan.js';
+	import { importFloorplanFile, isFloorplanFile } from '$canvas/import-floorplan.js';
 	import { labelWallBlobs, relabelBlob, labelRooms, fillRegion, encodeMaterialMask, decodeMaterialMask } from '$canvas/region-labels.js';
 	import type { RegionLabels } from '$canvas/region-labels.js';
-	import { WALL_MATERIALS, registerCustomMaterials, type WallMaterialId } from '$lib/domain/materials.js';
+	import {
+		WALL_MATERIALS,
+		getCustomMaterials,
+		registerCustomMaterials,
+		type WallMaterialId
+	} from '$lib/domain/materials.js';
 	import {
 		floorState,
 		currentFloor,
@@ -152,7 +159,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 		commitSurface: (world) => commitSurfaceClick(world),
 		vectorWallClick: (world, shiftKey) => handleVectorWallClick(world, shiftKey),
 		addNote: (world) => addNoteAt(world),
-		eraseWall: (world) => eraseAt(world),
+		eraseWall: (world, pushUndo) => eraseAt(world, pushUndo),
 		currentWalls: () => currentWalls(),
 		currentNotes: () => currentNotes(),
 		snapTolerance: () => snapToleranceWorld(),
@@ -186,6 +193,8 @@ import { wallState } from '$state/wall-state.svelte.js';
 		if (!floor) return;
 		pushState();
 		floor.walls = [];
+		floor.columns = [];
+		appState.wallColumnSelected = null;
 		appState.wallVectorSelected = null;
 		syncVectorWallsToMask(true);
 		forgetInterior(floor.id);
@@ -306,8 +315,8 @@ import { wallState } from '$state/wall-state.svelte.js';
 		canvasDragOver = false;
 		const file = e.dataTransfer?.files[0];
 		if (file) {
-			pushState();
-			importFloorplanFile(file);
+			if (isFloorplanFile(file)) pushState();
+			void importFloorplanFile(file);
 			appState.sidebarPanel = 'floorplan';
 			appState.sidebarOpen = true;
 		}
@@ -340,6 +349,11 @@ import { wallState } from '$state/wall-state.svelte.js';
 	// Room type popup state
 	let roomPopup = $state<{ x: number; y: number; typeId: number; density: number; customLabel: string; regionId: number; areaLabel: string } | null>(null);
 
+	function canvasToViewport(screenX: number, screenY: number): { x: number; y: number } {
+		const rect = engine?.canvas.getBoundingClientRect();
+		return { x: screenX + (rect?.left ?? 0), y: screenY + (rect?.top ?? 0) };
+	}
+
 	function handleWallClick(screenX: number, screenY: number): boolean {
 		if (!engine || !maskPipeline.wallData || !maskPipeline.wallLabels) return false;
 		const world = engine.camera.screenToWorld({ x: screenX, y: screenY });
@@ -354,7 +368,8 @@ import { wallState } from '$state/wall-state.svelte.js';
 		if (blobId < 0) return false;
 
 		const matId = maskPipeline.materialData ? (maskPipeline.materialData[idx] ?? wallState.wallMaterial) : wallState.wallMaterial;
-		wallPopup = { x: screenX, y: screenY, material: matId as WallMaterialId, blobId };
+		const pos = canvasToViewport(screenX, screenY);
+		wallPopup = { x: pos.x, y: pos.y, material: matId as WallMaterialId, blobId };
 		return true;
 	}
 
@@ -390,7 +405,8 @@ import { wallState } from '$state/wall-state.svelte.js';
 		const shownArea = displayArea(areaSqm, unit);
 		const areaLabel = `${shownArea.text} ${unit === 'sqm' ? 'm²' : 'ft²'}`;
 
-		roomPopup = { x: screenX, y: screenY, typeId, density, customLabel, regionId, areaLabel };
+		const pos = canvasToViewport(screenX, screenY);
+		roomPopup = { x: pos.x, y: pos.y, typeId, density, customLabel, regionId, areaLabel };
 		return true;
 	}
 
@@ -458,9 +474,10 @@ import { wallState } from '$state/wall-state.svelte.js';
 		if (!column) return false;
 		appState.wallColumnSelected = column.id;
 		appState.wallVectorSelected = null;
+		const pos = canvasToViewport(screenX, screenY);
 		wallPopup = {
-			x: screenX,
-			y: screenY,
+			x: pos.x,
+			y: pos.y,
 			material: column.material as WallMaterialId,
 			columnId: column.id
 		};
@@ -478,9 +495,10 @@ import { wallState } from '$state/wall-state.svelte.js';
 		const wall = wallNearPoint(world, walls, tolerance);
 		if (!wall) return false;
 		appState.wallVectorSelected = wall.id;
+		const pos = canvasToViewport(screenX, screenY);
 		wallPopup = {
-			x: screenX,
-			y: screenY,
+			x: pos.x,
+			y: pos.y,
 			material: wall.material as WallMaterialId,
 			wallId: wall.id
 		};
@@ -614,7 +632,9 @@ import { wallState } from '$state/wall-state.svelte.js';
 	}
 
 	let canvasEl: HTMLCanvasElement;
-	let containerEl: HTMLDivElement;
+	let containerEl = $state<HTMLDivElement>();
+	let viewTimer: ReturnType<typeof setTimeout> | null = null;
+	let destroyed = false;
 	let engine: CanvasEngine;
 	let heatmapLoading = $state(false);
 	let heatmapLoadingCanvas = $state<HTMLCanvasElement | null>(null);
@@ -772,6 +792,13 @@ import { wallState } from '$state/wall-state.svelte.js';
 	const vectorWallsLayer = new VectorWallsLayer();
 
 	let autoSolveTimeout: ReturnType<typeof setTimeout> | null = null;
+	let idleSolve: number | null = null;
+	function cancelPendingSolve(): void {
+		if (autoSolveTimeout !== null) clearTimeout(autoSolveTimeout);
+		if (idleSolve !== null && typeof cancelIdleCallback === 'function') cancelIdleCallback(idleSolve);
+		autoSolveTimeout = idleSolve = null;
+	}
+
 	let singleFloorView = $derived(appState.floorView === 'single');
 
 	let showEmptyHint = $derived(
@@ -819,6 +846,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 	}
 
 	onMount(() => {
+		if (!containerEl) return;
 		// Asynchronous since the project moved to a store seam: this opens it, carries any
 		// record that only exists in localStorage into it, and loads the project. The
 		// canvas draws the empty plan until it lands, which is what it did before.
@@ -888,8 +916,18 @@ import { wallState } from '$state/wall-state.svelte.js';
 
 		return () => {
 			window.removeEventListener('keydown', handleKeyDown);
+			destroyed = true;
+			cancelPendingSolve();
+			if (canvasEngineRef.engine === engine) canvasEngineRef.engine = null;
+			for (const timer of [coverageTimeout, wallsSyncTimer, viewTimer]) {
+				if (timer !== null) clearTimeout(timer);
+			}
+			gestures.destroy();
 			engine.stop();
 			panZoom.detach();
+			dragHandler.destroy();
+			heatmapLayer.destroy();
+			heatmapRasterService.terminate();
 			observer.disconnect();
 			clearInterval(zoomInterval);
 		};
@@ -1128,6 +1166,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 		heatmapLayer.metric = appState.heatmapMetric;
 		heatmapLayer.opacity = appState.heatmapOpacity;
 		heatmapLayer.receiverPolarizationAngleDeg = projectMeta.receiverPolarizationAngleDeg;
+		heatmapLayer.clientHeightM = projectMeta.clientHeight;
 		heatmapLayer.floorId = floorState.currentFloorId;
 		engine.markDirty();
 	});
@@ -1459,7 +1498,9 @@ import { wallState } from '$state/wall-state.svelte.js';
 		 * second arrow press simply schedules its own.
 		 */
 		if (swapping) {
-			setTimeout(() => {
+			if (viewTimer !== null) clearTimeout(viewTimer);
+			viewTimer = setTimeout(() => {
+				viewTimer = null;
 				if (engine && appState.floorView === 'floor3d') fitCanvasToContent(engine);
 			}, FLOOR_SWAP_MS / 2);
 		}
@@ -1529,7 +1570,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 			// The floor's own scale: the image is generated in its units, and every
 			// cross-floor source is converted into them by `heatmapApsForFloor`.
 			`|thr:${projectMeta.coverageThresholdDbm}|wupm:${wupmForFloor(floor.id)}|ch:${projectMeta.clientHeight}` +
-			`|metric:${appState.heatmapMetric}`
+			`|metric:${appState.heatmapMetric}|scenario:${projectMeta.pathLossScenario}`
 		);
 	}
 
@@ -1551,7 +1592,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 			material = await decodeMaterialMask(matMask.dataUrl, matMask.width, matMask.height);
 		}
 		const aps = await heatmapApsForFloor(floor.id);
-		if (aps.length === 0) return null;
+		if (destroyed || aps.length === 0) return null;
 		const input = {
 			aps: aps.map((ap) => ({ ...ap })),
 			wallMask: mask,
@@ -1582,10 +1623,19 @@ import { wallState } from '$state/wall-state.svelte.js';
 				by: column.by,
 				material: column.material
 			})),
-			pathLossExponent: pathLossN()
+			wallHeightM: floor.ceilingHeight,
+			clientHeightM: projectMeta.clientHeight,
+			metric: appState.heatmapMetric,
+			receiverPolarizationAngleDeg: projectMeta.receiverPolarizationAngleDeg,
+			pathLossExponent: pathLossN(),
+			customMaterials: getCustomMaterials().map((m) => ({
+				...m,
+				dbPerMeter: { ...m.dbPerMeter },
+				color: [...m.color] as [number, number, number]
+			}))
 		};
 		const image = await heatmapRasterService.request(input);
-		if (image) return image;
+		if (destroyed || image) return image;
 		// Worker unavailable: keep the old synchronous fallback.
 		return heatmapLayer.generateFor(input);
 	}
@@ -1595,7 +1645,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 		tileHeatWarming = true;
 		try {
 			for (;;) {
-				if (singleFloorView || !appState.showHeatmap) return;
+				if (destroyed || singleFloorView || !appState.showHeatmap) return;
 				let nextFloor: Floor | null = null;
 				for (const f of floorState.floors) {
 					// A floor with no APs of its own still shows the ones around it, so
@@ -1608,8 +1658,11 @@ import { wallState } from '$state/wall-state.svelte.js';
 				if (!nextFloor) return;
 				// Recorded before the await, so a re-entrant call does not queue the
 				// same floor twice.
-				tileHeatKeys.set(nextFloor.id, tileHeatKey(nextFloor));
+				const key = tileHeatKey(nextFloor);
+				tileHeatKeys.set(nextFloor.id, key);
 				const image = await buildTileHeatmap(nextFloor);
+				if (destroyed) return;
+				if (tileHeatKeys.get(nextFloor.id) !== key || tileHeatKey(nextFloor) !== key) continue;
 				if (image) floorTilesLayer.heatmaps.set(nextFloor.id, image);
 				else floorTilesLayer.heatmaps.delete(nextFloor.id);
 				engine?.markDirty();
@@ -1624,9 +1677,11 @@ import { wallState } from '$state/wall-state.svelte.js';
 	$effect(() => {
 		// Read everything the cache key depends on, so any change restarts the
 		// warm and the affected cards refresh.
-		if (singleFloorView || !appState.showHeatmap) return;
+		if (destroyed || singleFloorView || !appState.showHeatmap) return;
 		trackHeatmapInputs();
 		void projectMeta.coverageThresholdDbm;
+		void appState.heatmapMetric;
+		void projectMeta.pathLossScenario;
 		// Drop keys for floors that no longer exist, for the same reason the layer
 		// drops their canvases: otherwise a deleted floor's key keeps its entry for
 		// the rest of the session.
@@ -1640,19 +1695,19 @@ import { wallState } from '$state/wall-state.svelte.js';
 
 	// Auto-solve: debounce solver runs when AP layout, RF params, or walls change.
 	// Excludes assignedChannel to avoid infinite loops (solver writes channels).
-	const wupm = getEffectiveWupm();
-	let autoSolveKey = $derived(
-		apState.aps
+	let autoSolveKey = $derived.by(() => {
+		const wupm = getEffectiveWupm();
+		return apState.aps
 			.map(
 				(ap) =>
 					`${ap.id}:${Math.round(ap.x / (2 * wupm))}:${Math.round(ap.y / (2 * wupm))}:${ap.floorId}:${ap.interferenceRadius}:${ap.band}:${ap.channelWidth}:` +
 					`${ap.mountHeightM}:${antennaSignature(ap)}`
 			)
 			.join('|') +
-		`|wm:${maskTag(wallState.wallMask)}:${wallState.wallMaterial}` +
-		// The client's height is the other end of every vertical term.
-		`|mh:${projectMeta.clientHeight}`
-	);
+			`|wm:${maskTag(wallState.wallMask)}:${wallState.wallMaterial}` +
+			// The client's height is the other end of every vertical term.
+			`|mh:${projectMeta.clientHeight}|wupm:${wupm}`;
+	});
 
 	let solverPending = false;
 	$effect(() => {
@@ -1660,9 +1715,11 @@ import { wallState } from '$state/wall-state.svelte.js';
 		const _key = autoSolveKey;
 		const running = untrack(() => solverState.isRunning);
 		const hasAps = untrack(() => apState.aps.length > 0);
-		if (!auto || !hasAps) return;
-
-		if (autoSolveTimeout) clearTimeout(autoSolveTimeout);
+		cancelPendingSolve();
+		if (!auto || !hasAps) {
+			solverPending = false;
+			return;
+		}
 		if (running) {
 			// Queue a re-run after current solve completes
 			solverPending = true;
@@ -1670,7 +1727,10 @@ import { wallState } from '$state/wall-state.svelte.js';
 		}
 		autoSolveTimeout = setTimeout(() => {
 			if (typeof requestIdleCallback === 'function') {
-				requestIdleCallback(() => runSolver(), { timeout: 2000 });
+				idleSolve = requestIdleCallback(() => {
+					idleSolve = null;
+					if (!destroyed && solverState.autoSolve && apState.aps.length) void runSolver();
+				}, { timeout: 2000 });
 			} else {
 				runSolver();
 			}
@@ -1681,7 +1741,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 	$effect(() => {
 		if (!solverState.isRunning && solverPending) {
 			solverPending = false;
-			if (autoSolveTimeout) clearTimeout(autoSolveTimeout);
+			cancelPendingSolve();
 			autoSolveTimeout = setTimeout(() => {
 				runSolver();
 			}, 200);
@@ -1692,47 +1752,22 @@ import { wallState } from '$state/wall-state.svelte.js';
 	// Update coverage score when APs or wall mask change
 	let coverageTimeout: ReturnType<typeof setTimeout> | null = null;
 	$effect(() => {
-		// Coverage depends on the same AP geometry/antenna and floor/mask inputs as the
-		// heatmap. `autoSolveKey` rounds AP positions to 2 * wupm, so using it here
-		// let a small move (especially one towards a metal wall) leave a stale figure.
-		trackHeatmapInputs();
-		void projectMeta.coverageThresholdDbm;
-		void projectMeta.coverageSoftnessDb;
-		void projectMeta.pathLossScenario;
-		void projectMeta.allowOutsideRooms;
-		void projectMeta.capacityProfile;
-		void projectMeta.activityFactor;
-		void projectMeta.oneStreamShare;
-		void projectMeta.twoStreamShare;
-		void projectMeta.fourStreamShare;
-		void projectMeta.densityScale;
-		void canvasState.isDragging;
-		void solverState.isRunning;
-		const _mask = wallState.wallMask;
-		const _rtMask = wallState.roomTypeMask;
+		// Track exactly the inputs used to validate the cached measurements.
+		void coverageBasis(floorState.currentFloorId);
 
 		// Dragging an AP fires many position changes; do not start an O(samples × APs)
 		// coverage pass until the gesture settles.
-		if (canvasState.isDragging || solverState.isRunning) return;
-		if (apState.aps.length === 0 || !_mask) return;
 		if (coverageTimeout) clearTimeout(coverageTimeout);
+		if (canvasState.isDragging || solverState.isRunning) return;
+		if (apState.aps.length === 0 || !wallState.wallMask) {
+			untrack(() => void updateCoverage());
+			return;
+		}
 		coverageTimeout = setTimeout(() => updateCoverage(), 300);
 	});
 
 	$effect(() => {
-		registerCustomMaterials(
-			projectMeta.customMaterials.map((material) => ({
-				id: material.id as WallMaterialId,
-				name: material.name,
-				dbPerMeter: {
-					'2.4ghz': material.dbPerCrossing / Math.max(0.01, material.thicknessM),
-					'5ghz': material.dbPerCrossing / Math.max(0.01, material.thicknessM),
-					'6ghz': material.dbPerCrossing / Math.max(0.01, material.thicknessM)
-				},
-				typicalThickness: material.thicknessM,
-				color: material.color
-			}))
-		);
+		registerCustomMaterials(customWallMaterials(projectMeta.customMaterials));
 		engine.markDirty();
 	});
 
@@ -1776,9 +1811,11 @@ import { wallState } from '$state/wall-state.svelte.js';
 		if (sameFloor && signature === lastWallsKey.signature) return;
 		lastWallsKey = { floorId: floor.id, signature };
 		if (wallsSyncTimer) clearTimeout(wallsSyncTimer);
+		const targetFloorId = floor.id;
 		const emptied = hadWalls && signature === '|';
 		wallsSyncTimer = setTimeout(() => {
 			wallsSyncTimer = null;
+			if (floorState.currentFloorId !== targetFloorId) return;
 			syncVectorWallsToMask(emptied);
 		}, 120);
 	});
@@ -1857,11 +1894,10 @@ import { wallState } from '$state/wall-state.svelte.js';
 
 	/** The material button in the wall toolbar: choose what the next shape is drawn in. */
 	function openToolbarMaterial(event: MouseEvent): void {
-		const rect = engine?.canvas.getBoundingClientRect();
 		wallPopup = {
-			x: event.clientX - (rect?.left ?? 0),
+			x: event.clientX,
 			// Under the toolbar rather than over it.
-			y: event.clientY - (rect?.top ?? 0) + 18,
+			y: event.clientY + 18,
 			material: wallState.wallMaterial,
 			tool: true
 		};
@@ -1870,7 +1906,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 	/**
 	 * The eraser: one stroke removes whatever it passes over.
 	 */
-	function eraseAt(world: { x: number; y: number }): boolean {
+	function eraseAt(world: { x: number; y: number }, pushUndo = false): boolean {
 		const floor = floorState.floors.find((f) => f.id === floorState.currentFloorId);
 		if (!floor) return false;
 		const radius = 12 / (engine?.camera.state.zoom || 1) + 4;
@@ -1879,6 +1915,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 		const columns = (floor.columns ?? []) as VectorColumn[];
 		const keptColumns = columns.filter((column) => !columnHitsPoint(column, world, radius));
 		if (keptWalls.length === walls.length && keptColumns.length === columns.length) return false;
+		if (pushUndo) pushState();
 		floor.walls = keptWalls;
 		floor.columns = keptColumns;
 		if (!keptWalls.some((wall) => wall.id === appState.wallVectorSelected)) {
@@ -1892,6 +1929,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 		if (keptWalls.length === 0 && keptColumns.length === 0) {
 			syncVectorWallsToMask(true);
 		}
+		scheduleSave();
 		return true;
 	}
 
@@ -1933,8 +1971,7 @@ import { wallState } from '$state/wall-state.svelte.js';
 		const floor = floorState.floors.find((f) => f.id === floorState.currentFloorId);
 		if (!floor) return;
 		if (appState.wallTool === 'eraser') {
-			pushState();
-			eraseAt(world);
+			eraseAt(world, true);
 			return;
 		}
 		if (appState.wallTool !== 'line') {
@@ -2083,7 +2120,6 @@ import { wallState } from '$state/wall-state.svelte.js';
 >
 	<canvas
 		bind:this={canvasEl}
-		role="application"
 		aria-label={t('Channel planning canvas')}
 		onpointerdown={(e) => gestures.handlePointerDown(e)}
 		onpointermove={(e) => {
@@ -2093,15 +2129,19 @@ import { wallState } from '$state/wall-state.svelte.js';
 		ondblclick={handleCanvasDoubleClick}
 		class:drawing-area={appState.planningDrawMode}
 		onpointerup={(e) => gestures.handlePointerUp(e)}
-		onpointerleave={() => {
-			gestures.handlePointerLeave();
+		onpointercancel={(e) => gestures.handlePointerCancel(e)}
+		onlostpointercapture={(e) => {
+			if (e.pointerType !== 'touch') gestures.handlePointerCancel(e);
+		}}
+		onpointerleave={(e) => {
+			gestures.handlePointerLeave(e);
 			clearHeatmapProbe();
 		}}
 		oncontextmenu={handleContextMenu}
 		ontouchstart={(e) => gestures.handleTouchStart(e)}
 		ontouchmove={(e) => gestures.handleTouchMove(e)}
 		ontouchend={(e) => gestures.handleTouchEnd(e)}
-		ontouchcancel={(e) => gestures.handleTouchEnd(e)}
+		ontouchcancel={() => gestures.handleTouchCancel()}
 	></canvas>
 
 	{#if appState.showHeatmap}
@@ -2119,14 +2159,14 @@ import { wallState } from '$state/wall-state.svelte.js';
 		aria-hidden="true"
 	></div>
 	<LayerPanel />
-	{#if appState.wallVectorMode}
+	{#if appState.wallVectorMode && appState.floorView === 'single'}
 		<WallToolbar
 			tool={appState.wallTool}
 			material={wallState.wallMaterial}
 			ontool={(tool) => (appState.wallTool = tool)}
 			onmaterial={openToolbarMaterial}
 			onclear={clearFloorWalls}
-			canClear={(currentFloor()?.walls ?? []).length > 0}
+			canClear={(currentFloor()?.walls ?? []).length > 0 || (currentFloor()?.columns ?? []).length > 0}
 			ondone={stopWallMode}
 		/>
 	{/if}

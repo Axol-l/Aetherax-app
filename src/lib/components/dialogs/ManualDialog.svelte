@@ -9,6 +9,14 @@
 		open: boolean;
 	} = $props();
 
+	function listenForEscape(frame: HTMLIFrameElement): void {
+		try {
+			frame.contentWindow?.addEventListener('keydown', handleKeydown);
+		} catch {
+			// An external page opened in the frame may be cross-origin.
+		}
+	}
+
 	function handleKeydown(e: KeyboardEvent): void {
 		if (open && e.key === 'Escape') open = false;
 	}
@@ -41,6 +49,7 @@
 			</header>
 			<iframe
 				id="help-manual-frame"
+				onload={(e) => listenForEscape(e.currentTarget as HTMLIFrameElement)}
 				title={t('Aetherax 使用手册')}
 				src="/manual.html"
 			></iframe>

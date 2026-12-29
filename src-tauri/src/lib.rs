@@ -9,6 +9,7 @@
 // The one thing the shell does have to own is *when the window goes away*, because the
 // page cannot: see `on_window_event` below.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::Emitter;
 
@@ -17,6 +18,8 @@ use tauri::Emitter;
 /// Long enough for a listener to run — the page's handler is a synchronous write — and
 /// short enough that a page which never answers cannot leave a window nobody can close.
 const CLOSE_GRACE: Duration = Duration::from_millis(250);
+
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -36,11 +39,16 @@ pub fn run() {
                  * user with a window that will not close.
                  */
                 api.prevent_close();
+                if CLOSING.swap(true, Ordering::SeqCst) {
+                    return;
+                }
                 let window = window.clone();
                 let _ = window.emit("flush-before-close", ());
                 std::thread::spawn(move || {
                     std::thread::sleep(CLOSE_GRACE);
-                    let _ = window.destroy();
+                    if window.destroy().is_err() {
+                        CLOSING.store(false, Ordering::SeqCst);
+                    }
                 });
             }
         })

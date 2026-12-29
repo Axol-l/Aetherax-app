@@ -19,11 +19,12 @@
 	let manualOpen = $state(false);
 	let newProjectOpen = $state(false);
 	let fileInputEl: HTMLInputElement;
-	let importError = $state<string | null>(null);
 	let editingName = $state(false);
+	let nameBeforeRename = '';
 	let nameInputEl = $state<HTMLInputElement>();
 
 	function startRename() {
+		nameBeforeRename = projectMeta.name;
 		editingName = true;
 		// Focus after Svelte renders the input
 		setTimeout(() => {
@@ -33,6 +34,7 @@
 	}
 
 	function commitRename() {
+		if (!editingName) return;
 		const trimmed = projectMeta.name.trim();
 		if (!trimmed) projectMeta.name = 'Untitled Project';
 		editingName = false;
@@ -40,8 +42,12 @@
 	}
 
 	function handleNameKeydown(e: KeyboardEvent) {
-		if (e.key === 'Enter') commitRename();
-		if (e.key === 'Escape') {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			commitRename();
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			projectMeta.name = nameBeforeRename;
 			editingName = false;
 		}
 	}
@@ -59,13 +65,21 @@
 		}, 3500);
 	}
 
+	function reportError(err: unknown, fallback: string): void {
+		const message = err instanceof Error && err.message ? err.message : fallback;
+		appState.storageNotice = message;
+	}
+
 	async function handleSaveProject() {
-		// Only say the file left the app when it did. Closing the Save dialog is not an export.
-		if (await saveProjectFile()) announce(t('Project exported as a JSON file'));
+		try {
+			// Only say the file left the app when it did. Closing the Save dialog is not an export.
+			if (await saveProjectFile()) announce(t('Project exported as a JSON file'));
+		} catch (err) {
+			reportError(err, t('Failed to export project'));
+		}
 	}
 
 	function handleOpenClick() {
-		importError = null;
 		fileInputEl.click();
 	}
 
@@ -76,9 +90,9 @@
 
 		try {
 			await importJson(file);
-			importError = null;
+			appState.storageNotice = null;
 		} catch (err) {
-			importError = err instanceof Error ? err.message : 'Failed to import project';
+			reportError(err, t('Failed to import project'));
 		}
 
 		target.value = '';
@@ -87,15 +101,24 @@
 	async function handleExportPng() {
 		const engine = canvasEngineRef.engine;
 		if (!engine) return;
-		await exportPng(engine, { scale: 2 });
-		announce(t('Exported as a PNG file'));
+		try {
+			const ok = await exportPng(engine, { scale: 2 });
+			if (ok) announce(t('Exported as a PNG file'));
+			else reportError(null, t('Failed to export PNG'));
+		} catch (err) {
+			reportError(err, t('Failed to export PNG'));
+		}
 	}
 
 	async function handleExportPdf() {
 		const engine = canvasEngineRef.engine;
 		if (!engine) return;
-		await exportPdf(engine);
-		announce(t('Exported as a PDF file'));
+		try {
+			await exportPdf(engine);
+			announce(t('Exported as a PDF file'));
+		} catch (err) {
+			reportError(err, t('Failed to export PDF'));
+		}
 	}
 
 	const fileMenuItems = $derived([

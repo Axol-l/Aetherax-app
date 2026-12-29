@@ -5,7 +5,7 @@ import {
 	scatterSamplesForAp,
 	scatteringSegmentLengthM
 } from './path-candidates.js';
-import type { ReflectingWall } from './reflection.js';
+import { reflections, type ReflectingWall } from './reflection.js';
 
 const wall = (ax: number, ay: number, bx: number, by: number, material = 0): ReflectingWall => ({
 	ax,
@@ -39,6 +39,15 @@ describe('secondary path candidates', () => {
 		expect(candidates.some((edge) => edge.x === 0)).toBe(false);
 	});
 
+	it('indexes and reflects from the near end of a long wall', () => {
+		const walls = Array.from({ length: 12 }, (_, i) => wall(i * 100, 0, i * 100, 10000));
+		const set = reflectionCandidates(walls, '5ghz', 50);
+		const near = set.grid!.query(5, 10, 20);
+		expect(near).toContain(0);
+		const hits = reflections({ x: 5, y: 5 }, { x: 5, y: 15 }, walls, '5ghz', 20, 0, undefined, near);
+		expect(hits.map((hit) => hit.wallIndex)).toEqual([0]);
+	});
+
 	it('indexes many candidate walls and only returns nearby ones', () => {
 		const walls = Array.from({ length: 12 }, (_, i) =>
 			wall(i * 100, 0, i * 100, 10)
@@ -59,13 +68,15 @@ describe('secondary path candidates', () => {
 		expect(samples[0]!.z).toBe(0);
 	});
 
-	it('adds height samples only above the 2D threshold', () => {
+	it('adds height samples only above the 2D threshold in world units', () => {
 		const walls = [wall(0, 0, 0, 100)];
-		const low = scatterSamplesForAp({ x: 50, y: 50 }, walls, '5ghz', 1, 3);
-		const tall = scatterSamplesForAp({ x: 50, y: 50 }, walls, '5ghz', 1, 5);
+		const wupm = 32.8084;
+		const low = scatterSamplesForAp({ x: 50, y: 50 }, walls, '5ghz', 1 / wupm, 3);
+		const tall = scatterSamplesForAp({ x: 50, y: 50 }, walls, '5ghz', 1 / wupm, 5);
 		expect(low[0]!.z).toBe(0);
 		expect(tall.length).toBeGreaterThan(low.length);
-		expect(tall.some((sample) => sample.z > 0)).toBe(true);
+		// Midpoint of a 5 m tall wall in world units should be around 2.5 * wupm (~82 wu), not 2.5 / wupm.
+		expect(Math.max(...tall.map((s) => s.z))).toBeGreaterThan(50);
 	});
 
 	it('scales scattering segments with band and distance', () => {

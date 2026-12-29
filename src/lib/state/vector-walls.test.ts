@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	distanceToSegment,
 	isDegenerate,
+	isDegenerateColumn,
 	lockToAxis,
 	snapToEndpoint,
 	wallLength,
@@ -79,6 +80,12 @@ describe('picking a wall', () => {
 });
 
 describe('isDegenerate', () => {
+	it('rejects zero-width rectangles but keeps a vertical circle radius', () => {
+		const column = wall(0, 0, 0, 10);
+		expect(isDegenerateColumn({ ...column, shape: 'rect' })).toBe(true);
+		expect(isDegenerateColumn({ ...column, shape: 'circle' })).toBe(false);
+	});
+
 	it('drops a double-click segment', () => {
 		expect(isDegenerate(wall(10, 10, 10.5, 10))).toBe(true);
 		expect(isDegenerate(wall(10, 10, 40, 10))).toBe(false);

@@ -274,6 +274,8 @@ export interface EvalContext {
 	surfaces: SurfaceRect[];
 	/** 每米多少世界坐标单位，用来把平台厚度（米）和世界坐标单位的间隔对上。 */
 	wupm: number;
+	/** 客户端手持高度，米；用于把 (apZ - clientHeight) - deckTop 还原为 apZ - deckTop 判定是否穿甲板。 */
+	clientHeightM: number;
 	/**
 	 * 每个已布点 AP 的垂直天线切面，和 `positions`、`apGaps` 对齐。
 	 * 见 `ApInput.beamwidthDeg`。

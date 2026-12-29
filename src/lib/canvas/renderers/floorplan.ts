@@ -40,12 +40,14 @@ export class FloorplanLayer implements Layer {
 		}
 		this.clearImage();
 		this.onReady = onReady ?? null;
-		this.image = new Image();
-		this.image.onload = () => {
+		const img = new Image();
+		this.image = img;
+		img.onload = () => {
+			if (this.image !== img || !img.complete || img.naturalWidth <= 0) return;
 			this.imageReady = true;
 			// 缩放到合适的世界尺寸
-			const natW = this.image!.naturalWidth || this.image!.width;
-			const natH = this.image!.naturalHeight || this.image!.height;
+			const natW = img.naturalWidth || img.width;
+			const natH = img.naturalHeight || img.height;
 			if (natW > 0 && natH > 0) {
 				const s = TARGET_WIDTH / natW;
 				this.drawWidth = natW * s;
@@ -56,7 +58,7 @@ export class FloorplanLayer implements Layer {
 			}
 			if (this.onReady) this.onReady();
 		};
-		this.image.src = url;
+		img.src = url;
 	}
 
 	clearImage(): void {
@@ -70,7 +72,7 @@ export class FloorplanLayer implements Layer {
 	}
 
 	render(rc: RenderContext): void {
-		if (!this.image || !this.imageReady) return;
+		if (!this.imageReady || !this.image?.complete || this.image.naturalWidth <= 0) return;
 		const { ctx, camera } = rc;
 		const transform = camera.getTransform();
 		const [a, b, c, d, e, f] = transform;

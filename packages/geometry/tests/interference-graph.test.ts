@@ -67,7 +67,7 @@ describe('buildInterferenceGraph', () => {
 
 	it('computes correct overlapFraction for known distances', () => {
 		// Two APs, each with radius 100, distance apart = 100
-		// overlap = 200 - 100 = 100, minRadius = 100, fraction = 100/100 = 1.0
+		// overlap = 200 - 100 = 100, minRadius = 100, fraction = 100/200 = 0.5
 		const aps: ApPosition[] = [
 			{ id: 'A', x: 0, y: 0, interferenceRadius: 100 },
 			{ id: 'B', x: 100, y: 0, interferenceRadius: 100 }
@@ -75,12 +75,12 @@ describe('buildInterferenceGraph', () => {
 
 		const graph = buildInterferenceGraph(aps);
 		expect(graph.edges).toHaveLength(1);
-		expect(graph.edges[0]!.overlapFraction).toBe(1);
+		expect(graph.edges[0]!.overlapFraction).toBe(0.5);
 	});
 
 	it('caps overlapFraction at 1 for asymmetric radii', () => {
 		// Small AP fully inside a large AP
-		// radii: 200+10=210, dist=0, overlap=210, minRadius=10, fraction=210/10=21 -> capped to 1
+		// radii: 200+10=210, dist=0, overlap=210, minRadius=10, fraction=210/20=10.5 -> capped to 1
 		const aps: ApPosition[] = [
 			{ id: 'A', x: 0, y: 0, interferenceRadius: 200 },
 			{ id: 'B', x: 0, y: 0, interferenceRadius: 10 }

@@ -229,10 +229,10 @@ export function snapToInterior(
 	field: InteriorField,
 	allowOutside: boolean
 ): { x: number; y: number } {
-	if (allowOutside) return { x: Math.round(x), y: Math.round(y) };
+	const ix = Math.min(Math.max(0, field.w - 1), Math.max(0, Math.round(x)));
+	const iy = Math.min(Math.max(0, field.h - 1), Math.max(0, Math.round(y)));
+	if (allowOutside) return { x: ix, y: iy };
 
-	const ix = Math.min(field.w - 1, Math.max(0, Math.round(x)));
-	const iy = Math.min(field.h - 1, Math.max(0, Math.round(y)));
 	const src = field.nearest[iy * field.w + ix]!;
 	if (src >= 0) return { x: src % field.w, y: (src / field.w) | 0 };
 	// 只有掩码里完全没有内部区域才会走到这儿，调用方开始前会拦住这种情况。

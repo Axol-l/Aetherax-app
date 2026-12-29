@@ -8,7 +8,7 @@ import type { RasterReason } from '$canvas/detect-floorplan.js';
 import type { ElementRole } from '$canvas/vector-elements.js';
 import type { ReviewableElement, VectorDetectionSummary } from '$canvas/vector-detect.js';
 import { SvelteMap } from 'svelte/reactivity';
-import { currentFloor, type Floor } from './floor-state.svelte.js';
+import { currentFloor, onFloorRemoved, type Floor } from './floor-state.svelte.js';
 
 export interface WallMaskData {
 	dataUrl: string;
@@ -58,6 +58,11 @@ const session = $state({
 	 * 不同说法，只有用户能判断哪个不对——但前提是有人告诉他现在看的是哪一种。
 	 */
 	rasterReasonByFloor: new SvelteMap<string, RasterReason>()
+});
+
+onFloorRemoved((id) => {
+	session.vectorReviewByFloor.delete(id);
+	session.rasterReasonByFloor.delete(id);
 });
 
 /**

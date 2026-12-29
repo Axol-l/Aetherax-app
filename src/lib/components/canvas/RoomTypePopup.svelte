@@ -31,7 +31,8 @@
 	let densityOverride = $state(0.3);
 	let customLabel = $state('');
 	let search = $state('');
-	let searchInput: HTMLInputElement;
+	const densityId = $props.id();
+	let searchInput = $state<HTMLInputElement>();
 	let highlightIndex = $state(-1);
 
 	// The popup can stay mounted while the user right-clicks another room. Re-sync
@@ -60,14 +61,15 @@
 		totalCount: number;
 	}
 
-	let grouped = $derived((): GroupedTypes => {
+	let grouped = $derived.by((): GroupedTypes => {
 		let types = category ? ROOM_TYPES.filter((t) => t.categories.includes(category)) : [...ROOM_TYPES];
 		if (search.trim()) {
 			const q = search.trim().toLowerCase();
-			types = types.filter((t) =>
-				t.name.toLowerCase().includes(q) ||
-				t.shortName.toLowerCase().includes(q) ||
-				t.categories.some(c => c.toLowerCase().includes(q))
+			types = types.filter((type) =>
+				[type.name, type.shortName, t(type.name), t(type.shortName)].some((name) =>
+					name.toLowerCase().includes(q)
+				) ||
+				type.categories.some(c => c.toLowerCase().includes(q))
 			);
 		}
 
@@ -96,7 +98,7 @@
 		return { groups, totalCount: idx };
 	});
 
-	let labelInput: HTMLInputElement;
+	let labelInput = $state<HTMLInputElement>();
 
 	function handleSelect(typeId: number) {
 		const type = ROOM_TYPES.find((t) => t.id === typeId);
@@ -134,7 +136,7 @@
 	}
 
 	function findTypeAtIndex(idx: number): typeof ROOM_TYPES[number] | undefined {
-		for (const g of grouped().groups) {
+		for (const g of grouped.groups) {
 			for (const e of g.entries) {
 				if (e.flatIndex === idx) return e.type;
 			}
@@ -143,7 +145,7 @@
 	}
 
 	function handleSearchKeydown(e: KeyboardEvent) {
-		const total = grouped().totalCount;
+		const total = grouped.totalCount;
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
 			highlightIndex = Math.min(highlightIndex + 1, total - 1);
@@ -210,7 +212,7 @@
 		<span>{t('devices/m²')}</span>
 	</div>
 	<div class="type-list">
-		{#each grouped().groups as group}
+		{#each grouped.groups as group}
 			{#if group.label}
 				<div class="category-header">{t(group.label)}</div>
 			{/if}
@@ -231,7 +233,7 @@
 				</button>
 			{/each}
 		{/each}
-		{#if grouped().totalCount === 0}
+		{#if grouped.totalCount === 0}
 			<div class="no-results">{t('No matching room types')}</div>
 		{/if}
 	</div>
@@ -256,11 +258,12 @@
 			</div>
 		{/if}
 		<div class="density-section">
-			<label class="density-label">
+			<label for={densityId} class="density-label">
 				<span>{t('Density')}</span>
 				<span class="density-value">{densityOverride.toFixed(2)} {t('devices/m²')}</span>
 			</label>
 			<input
+				id={densityId}
 				type="range"
 				min="0"
 				max="2"

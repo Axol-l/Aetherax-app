@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { estimateThroughput, getBaseRate } from '../src/throughput.js';
+import { estimateThroughput, getBaseRate, getPhyRate } from '../src/throughput.js';
 import type { ThroughputInput, ThroughputOptions } from '../src/throughput.js';
 
 describe('estimateThroughput', () => {
@@ -132,6 +132,12 @@ describe('estimateThroughput', () => {
 });
 
 describe('getBaseRate', () => {
+	it('uses WiFi 7 at 320 MHz and limits older radios to supported widths', () => {
+		expect(getBaseRate('6ghz', 320)).toBe(5765);
+		expect(getPhyRate('WiFi 6', 2, 320)).toBe(2402);
+		expect(getPhyRate('WiFi 7', 0, 320)).toBe(2882);
+	});
+
 	it('returns WiFi 6 2-stream rate for 5ghz 80MHz', () => {
 		// WiFi 6, 2 streams, 80MHz = 1201
 		expect(getBaseRate('5ghz', 80)).toBe(1201);

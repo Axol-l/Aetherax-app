@@ -34,11 +34,12 @@ export function buildInterferenceGraph(aps: ApPosition[]): {
 			const dz = (ai.z ?? 0) - (aj.z ?? 0);
 			distSq += dz * dz;
 			const radiusSum = ai.interferenceRadius + aj.interferenceRadius;
-			if (distSq < radiusSum * radiusSum) {
+			if (radiusSum > 0 && distSq < radiusSum * radiusSum) {
 				const dist = Math.sqrt(distSq);
 				const minRadius = Math.min(ai.interferenceRadius, aj.interferenceRadius);
+				if (!(minRadius > 0)) continue;
 				const overlap = radiusSum - dist;
-				const overlapFraction = Math.min(1, overlap / minRadius);
+				const overlapFraction = Math.min(1, overlap / (2 * minRadius));
 				edges.push({ a: ai.id, b: aj.id, overlapFraction });
 			}
 		}

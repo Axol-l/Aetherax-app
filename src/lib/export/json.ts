@@ -1,5 +1,6 @@
 /** 把工程导出成 JSON 文件，以及从文件读回来。 */
 import { appState } from '$state/app.svelte.js';
+import { resetEncodedUnderlays, scheduleSave } from '$state/persistence.svelte.js';
 import { clearSelection } from '$state/canvas.svelte.js';
 import { floorState } from '$state/floor-state.svelte.js';
 import { floorCoverage } from '$state/optimizer.svelte.js';
@@ -80,7 +81,9 @@ export function deserialize(json: string): void {
 	else doc.name = 'Imported Project';
 
 	applyDocument(doc, { floorCoverage });
+	resetEncodedUnderlays();
 	clearSelection();
+	scheduleSave();
 
 	if (doc.aps.length > 0) {
 		appState.sidebarPanel = 'aps';

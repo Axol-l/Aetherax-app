@@ -205,6 +205,11 @@ describe('addAp', () => {
 		expect(wall.mountHeightM).toBeCloseTo(2, 6);
 		// 壁挂时，调用方实测的朝向仍然优先。
 		expect(wall.facingDeg).toBe(90);
+		expect(wall.aimDeg).toBe(0);
+		expect(wall.horizontalBeamwidthDeg).toBe(WALL_MOUNT_AZIMUTH.azBeamwidthDeg);
+		expect(addAp(40, 40).facingDeg).toBe(90);
+		expect(addAp(50, 50, 0, 'wall').facingDeg).toBe(0);
+		expect(addAp(60, 60, null, 'ceiling')).toMatchObject({ aimDeg: 30, horizontalBeamwidthDeg: 360 });
 	});
 
 	it('starts an access point with its band’s antenna, and carries that over too', () => {

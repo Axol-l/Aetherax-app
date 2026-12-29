@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ROOM_TYPES } from '$lib/domain/room-types.js';
 import { slabLossFactor } from './cross-floor.js';
-import { ADDITIONAL_FLOOR_DB, crossingSlabsFor, type FloorForSlab } from './slab-crossings.js';
+import { ADDITIONAL_FLOOR_DB, crossingSlabsFor, slabContributions, type FloorForSlab } from './slab-crossings.js';
 
 /**
  * 校验跨层路径中哪个楼板被豁免、豁免多少：三层场景下统计各穿墙点的损失占比。
@@ -149,6 +149,18 @@ describe('crossingSlabsFor', () => {
 			1,
 			10
 		);
+	});
+
+	it('never reduces the concrete loss when a wood slab is added on either side', () => {
+		for (const losses of [[8, 20], [20, 8]]) {
+			const applied = slabContributions(losses);
+			expect(applied.reduce((sum, loss) => sum + loss, 0)).toBe(25);
+			const input = INPUT([]);
+			input.floors[1]!.slabLossDb = losses[0]!;
+			input.floors[2]!.slabLossDb = losses[1]!;
+			const shares = crossingSlabsFor(input, 'f1', 'f3')!;
+			expect(shares[losses.indexOf(20)]!.lossShare).toBeCloseTo(0.8);
+		}
 	});
 
 	it('scales shares so that they always sum to the aggregate', () => {

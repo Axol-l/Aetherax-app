@@ -13,7 +13,8 @@ export const CHANNELS_6GHZ: Channel[] = CHANNEL_NUMBERS_6GHZ.map((num) => ({
 	band: '6ghz',
 	dfs: false,
 	psc: PSC_SET.has(num),
-	maxWidth: 320
+	// 5945–7125 MHz 边界约束：233 仅支持 20 MHz，225/229 最高 40 MHz，1–221 可参与 80/160/320 MHz 信道组。
+	maxWidth: num === 233 ? 20 : num === 225 || num === 229 ? 40 : 320
 }));
 
 export const PSC_CHANNELS_6GHZ: number[] = CHANNEL_NUMBERS_6GHZ.filter((n) => PSC_SET.has(n));
